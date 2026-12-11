@@ -104,6 +104,10 @@ def create_app(data_dir=None):
 
     version = Blueprint("version", __name__, url_prefix="/api/<snapshot_id>")
 
+    @app.get("/")
+    def index():
+        return app.send_static_file("index.html")
+
     @app.get("/api/status")
     def status():
         arguments()

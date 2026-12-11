@@ -1,0 +1,304 @@
+"""Browser checks at the public entry point. See README for the Chrome setup."""
+
+import hashlib
+import re
+import threading
+from contextlib import contextmanager
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from werkzeug.serving import make_server
+
+from conftest import INTERIOR, STASH, WORLD, fixture_jpeg
+from map76 import update
+from map76.app import create_app
+from map76.snapshots import data_root
+
+pw = pytest.importorskip("playwright.sync_api", reason="Install Playwright to run the browser checks.")
+CELL = "Vault-Tec Ag Research Center"
+
+
+@contextmanager
+def serve(root):
+    server = make_server("127.0.0.1", 0, create_app(root), threaded=True)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    with pw.sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="chrome")
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def installed(tmp_path, archive_factory, monkeypatch):
+    root = tmp_path / "private"
+    monkeypatch.setenv("MAP76_DATA", str(root))
+
+    def install(**kwargs):
+        archive = archive_factory(**kwargs)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert update.main(["--archive", str(archive), "--sha256", digest, "--tag", "2.1.1.0"]) == 0
+        return digest
+
+    with serve(root) as url:
+        yield url, install
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])
+def test_stash_lookup_entrance_and_return(chrome, installed, width, height):
+    url, install = installed
+    digest = install()
+    phone = width < 600
+    page = chrome.new_page(viewport={"width": width, "height": height}, has_touch=phone)
+    errors, requests = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("request", lambda r: requests.append(urlsplit(r.url).path))
+    try:
+        assert page.goto(url).status == 200
+        query = page.get_by_role("searchbox", name="Find an object")
+        query.fill("caps stash")
+        results = page.get_by_role("region", name="Search results")
+        indoor = results.get_by_role("button").filter(has_text=CELL).filter(has_not_text="Test locker")
+        indoor.click()
+        pw.expect(page.get_by_role("heading", name=CELL, exact=True)).to_be_visible()
+        pw.expect(page.get_by_text("Coordinate grid", exact=True)).to_be_visible()
+        page.get_by_label("Select a pin").select_option(str(0x133B1))
+        detail = page.get_by_role("region", name="Pin details")
+        pw.expect(detail).to_contain_text("312.70")
+        if phone:
+            page.get_by_role("button", name="Hide panel").click()
+            pw.expect(page.get_by_label("Select a pin")).not_to_be_visible()
+            page.get_by_role("button", name="Show panel").click()
+        # Change the real active snapshot. The open page must keep using the first.
+        install(prepare=lambda db: db.execute("UPDATE Entity SET editorID='Changed' WHERE entityFormID=?", (STASH,)))
+        page.get_by_role("button", name="Show entrance").click()
+        pw.expect(page.get_by_role("heading", name="Appalachia", exact=True)).to_be_visible()
+        pw.expect(detail).to_contain_text("00012E11")
+        pw.expect(detail).to_contain_text("-118731.05")
+        pw.expect(detail).to_contain_text(CELL)
+        page.get_by_role("button", name="Return indoors").click()
+        pw.expect(detail).to_contain_text("000133B1")
+        pw.expect(detail).to_contain_text("-763.51")
+        page.get_by_role("button", name="Back to results").click()
+        pw.expect(query).to_have_value("caps stash")
+        results.get_by_role("button").filter(has_text="Appalachia").press("Enter")
+        page.get_by_label("Select a pin").select_option(str(0x7EC7))
+        pw.expect(detail).to_contain_text("00007EC7")
+        pw.expect(detail).to_contain_text("24880.64")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert requests.count("/api/status") == 1
+        assert all(f"/api/{digest}/" in path for path in requests if path.startswith("/api/") and path != "/api/status")
+        assert not errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("active", [None, '{"id":123}'])
+def test_first_run_has_operator_action_without_map(chrome, installed, active):
+    url, _ = installed
+    if active:
+        root = data_root()
+        root.mkdir()
+        (root / "active.json").write_text(active)
+    page = chrome.new_page()
+    try:
+        assert page.goto(url).status == 200
+        pw.expect(page.get_by_role("alert")).to_contain_text("map76.update")
+        pw.expect(page.get_by_role("searchbox")).not_to_be_enabled()
+        pw.expect(page.locator(".leaflet-container")).to_have_count(0)
+    finally:
+        page.close()
+
+
+def test_paging_exact_groups_and_empty_space(chrome, installed):
+    url, install = installed
+    long_label = "Huge " + "q" * 1100
+
+    def prepare(db):
+        db.execute("""INSERT INTO Space SELECT 123,'Other',spaceDisplayName,0,0,0,0,100,0,0
+                      FROM Space WHERE spaceFormID=?""", (INTERIOR,))
+        db.executemany("""INSERT INTO Position
+            (spaceFormID,referenceFormID,instanceFormID,lockLevel,label,x,y,z,rotX,rotY,rotZ,initiallyDisabled)
+            VALUES (?,?,?,NULL,?,1,2,3,0,0,0,0)""", [
+                (WORLD, STASH, 1000 + i, long_label if i < 502 else f"More {i}")
+                for i in range(558)])
+
+    install(prepare=prepare)
+    page = chrome.new_page()
+    point_urls = []
+    page.on("request", lambda r: point_urls.append(parse_qs(urlsplit(r.url).query))
+            if "/points?" in r.url else None)
+    try:
+        assert page.goto(url).status == 200
+        query = page.get_by_role("searchbox")
+        query.fill("More")
+        page.get_by_role("button", name="Next results").click()
+        results = page.get_by_role("region", name="Search results")
+        pw.expect(results).to_contain_text("More 557")
+        query.fill("Huge")
+        results.get_by_role("button").filter(has_text="Huge").click()
+        pw.expect(page.get_by_label("Select a pin").locator("option")).to_have_count(501)
+        page.get_by_role("button", name="Next pins").click()
+        pw.expect(page.get_by_label("Select a pin").locator("option")).to_have_count(3)
+        page.get_by_label("Select a pin").select_option("1501")
+        pw.expect(page.get_by_role("region", name="Pin details")).to_contain_text("000005DD")
+        assert [p["offset"] for p in point_urls] == [["0"], ["500"]]
+        assert all(re.fullmatch("[a-f0-9]{64}", p["group"][0]) and "lock" not in p and "label" not in p
+                   for p in point_urls)
+        page.get_by_role("button", name="Back to results").click()
+        query.fill("")
+        page.get_by_label("Search area").select_option("123")
+        pw.expect(results).to_contain_text("No placements")
+        pw.expect(page.get_by_text("No direct outdoor entrance", exact=False)).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_phone_results_visible_and_overview_fits_whole_map(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("caps stash")
+        first = page.get_by_role("region", name="Search results").get_by_role("button").first
+        pw.expect(first).to_contain_text("CapsStash")
+        pw.expect(first).to_be_in_viewport(ratio=1)
+        page.get_by_role("button", name="Hide panel").tap()
+        page.get_by_role("button", name="Overview").tap()
+        # The top-left and bottom-right tile corners must both be inside the map.
+        page.wait_for_load_state("networkidle")
+        box = page.locator("#map").bounding_box()
+        rects = page.locator(".leaflet-tile-loaded").evaluate_all(
+            "tiles => tiles.map(t => { const r = t.getBoundingClientRect(); return [r.left,r.right,r.top,r.bottom]; })")
+        assert rects
+        assert min(r[0] for r in rects) >= box["x"] - 1
+        assert max(r[1] for r in rects) <= box["x"] + box["width"] + 1
+        assert min(r[2] for r in rects) >= box["y"] - 1
+        assert max(r[3] for r in rects) <= box["y"] + box["height"] + 1
+    finally:
+        page.close()
+
+
+def test_delayed_points_cannot_replace_another_space(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    held = []
+    page.route(f"**/points?space={INTERIOR}&*", lambda route: held.append((route, route.fetch())))
+    try:
+        page.goto(url)
+        query = page.get_by_role("searchbox")
+        query.fill("caps stash")
+        results = page.get_by_role("region", name="Search results")
+        results.get_by_role("button").filter(has_text=CELL).first.click()
+        pw.expect(page.get_by_text("Loading pins…", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Back to results").click()
+        results.get_by_role("button").filter(has_text="Appalachia").click()
+        detail = page.get_by_role("region", name="Pin details")
+        pw.expect(detail).to_contain_text("00007EC7")
+        assert len(held) == 1
+        route, response = held.pop()
+        route.fulfill(response=response)
+        page.wait_for_load_state("networkidle")
+        pw.expect(detail).to_contain_text("00007EC7")
+        pw.expect(page.get_by_role("heading", name="Appalachia", exact=True)).to_be_visible()
+    finally:
+        page.close()
+
+
+def raster_pixel(page, space, zoom, u, v):
+    """Locate a known native pixel on the rendered XYZ tile, in browser coordinates."""
+    stride = 4096 / 2**zoom
+    column, row = int(u // stride), int(v // stride)
+    tile = page.locator(f'.leaflet-tile-loaded[src$="/tiles/{space}/{zoom}/{column}/{row}.jpg"]')
+    tile.wait_for()
+    box = tile.bounding_box()
+    return (box["x"] + (u / stride - column) * box["width"],
+            box["y"] + (v / stride - row) * box["height"])
+
+
+def test_landmarks_align_with_xyz_tiles_and_indoor_pin_accepts_touch(chrome, installed):
+    url, install = installed
+    install(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
+    page = chrome.new_page(viewport={"width": 1280, "height": 800}, has_touch=True)
+    try:
+        page.goto(url)
+        for name, u, v in [("Vault 76", 1322.56, 1388.68), ("Foundation", 2314.82, 2772.78)]:
+            label = page.get_by_text(name, exact=True)
+            label.wait_for()
+            zoom = round(float(page.locator("#zoom-level").inner_text().split()[-1]))
+            x, y = raster_pixel(page, WORLD, zoom, u, v)
+            box = label.bounding_box()
+            assert box["x"] + box["width"] / 2 == pytest.approx(x, abs=2)
+            assert box["y"] + box["height"] / 2 == pytest.approx(y, abs=2)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.get_by_role("button", name="Caps stash", exact=True).tap()
+        page.get_by_role("region", name="Search results").get_by_role("button").filter(has_text=CELL).first.tap()
+        pw.expect(page.locator("#surface")).to_have_text("Interior map")
+        page.get_by_role("button", name="Hide panel").tap()
+        x, y = raster_pixel(page, INTERIOR, 4, 1460.97, 404.16)
+        page.touchscreen.tap(x, y)
+        popup = page.locator(".leaflet-popup")
+        pw.expect(popup).to_contain_text("000133B1")
+        pw.expect(popup).to_contain_text("312.70")
+    finally:
+        page.close()
+
+
+def test_tile_failure_uses_grid_and_failed_point_request_can_retry(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    page.route(f"**/tiles/{WORLD}/**", lambda route: route.abort())
+    page.route("**/points?*", lambda route: route.fulfill(status=503, json={"error": "Data unavailable"}), times=1)
+    try:
+        page.goto(url)
+        pw.expect(page.locator("#map-kind")).to_contain_text("Map image could not load")
+        pw.expect(page.locator(".grid-tile").first).to_contain_text("X ")
+        page.get_by_role("searchbox").fill("caps stash")
+        page.get_by_role("region", name="Search results").get_by_role("button").filter(has_text="Appalachia").click()
+        pw.expect(page.locator("#pin-status")).to_contain_text("Pins could not load")
+        page.get_by_role("button", name="Try again").click()
+        pw.expect(page.get_by_role("region", name="Pin details")).to_contain_text("00007EC7")
+    finally:
+        page.close()
+
+
+def test_all_spaces_starts_in_appalachia_even_with_space_zero(chrome, installed):
+    url, install = installed
+    install(prepare=lambda db: db.execute("INSERT INTO Space VALUES (0,'Other','Other cell',0,0,1,2,100,0,0)"))
+    page = chrome.new_page()
+    try:
+        page.goto(url)
+        pw.expect(page.get_by_role("searchbox")).to_be_enabled()
+        pw.expect(page.locator("#map-title")).to_have_text("Appalachia")
+        page.get_by_label("Search area").select_option("0")
+        pw.expect(page.locator("#map-title")).to_have_text("Other cell")
+    finally:
+        page.close()
+
+
+def test_missing_map_library_gives_retry(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    page.route("**/vendor/leaflet/leaflet.js", lambda route: route.abort(), times=1)
+    try:
+        page.goto(url)
+        pw.expect(page.get_by_role("alert")).to_contain_text("map library")
+        page.get_by_role("button", name="Try again").click()
+        pw.expect(page.get_by_role("searchbox")).to_be_enabled()
+        pw.expect(page.locator("#surface")).to_have_text("Illustrated map")
+    finally:
+        page.close()
