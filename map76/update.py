@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from PIL import Image
 
 from .snapshots import (
-    DIGEST, data_root, exchange_directories, read_manifest, select_snapshot, snapshot_dir, sync_dir,
+    DIGEST, data_root, exchange_directories, read_manifest_record, select_snapshot, snapshot_dir, sync_dir,
     update_workspace, write_json,
 )
 
@@ -29,6 +29,7 @@ ASSET_NAME = "Mappalachia.zip"
 DB_MEMBER = "data/Mappalachia.db"
 WORLD_IMAGE = "img/wrld/Appalachia_menu.jpg"
 CHUNK = 1024 * 1024
+COORDINATE_VALIDATION = 1
 # Mappalachia's numeric 0.x releases use the PTS channel.
 STABLE_TAG = re.compile(r"v?[1-9][0-9]*(?:\.[0-9]+){1,3}")
 
@@ -171,6 +172,16 @@ def check_lookup(db, outdoor, world_id):
         raise ValueError(f"Invalid placement lookup for base {group[1]} in space {group[0]}.")
 
 
+def check_coordinates(db):
+    for table, axes, scope in (("Position", "xyz", "initiallyDisabled = 0"), ("MapMarker", "xy", "1")):
+        # Unary + disables column affinity: numeric-looking text must not pass as a JSON number.
+        finite = " AND ".join(f"+{axis} BETWEEN :low AND :high" for axis in axes)
+        invalid = db.execute(f"SELECT 1 FROM {table} WHERE {scope} AND ({finite}) IS NOT TRUE LIMIT 1",
+                             {"low": -sys.float_info.max, "high": sys.float_info.max}).fetchone()
+        if invalid:
+            raise ValueError(f"{table} contains missing or non-finite map coordinates.")
+
+
 def check_group_counts(db):
     # Scan Position sequentially once. Its shipped indexes do not cover all
     # five keys. EXCEPT compares nullable labels and locks with SQL set semantics.
@@ -209,6 +220,7 @@ def validate_database(path):
         if not version or not isinstance(version[0], str) or not version[0].strip():
             raise ValueError("Database has no GameVersion.")
         spaces, world_id = read_spaces(db)
+        check_coordinates(db)
         groups, placements = check_group_counts(db)
         check_lookup(db, True, world_id)
         check_lookup(db, False, world_id)
@@ -274,6 +286,7 @@ def build_snapshot(archive_path, dest, snapshot_id, tag, size, provenance):
     counts["images"] = len(hashes)
     manifest = {
         "id": snapshot_id, "release": tag, "gameVersion": version,
+        "coordinateValidation": COORDINATE_VALIDATION,
         "importedAt": datetime.now(timezone.utc).isoformat(),
         "archiveSha256": snapshot_id, "archiveBytes": size, "databaseSha256": db_hash,
         "worldSpaceId": world_id, "imageSha256": hashes, "provenance": provenance, "counts": counts,
@@ -340,7 +353,7 @@ def image_ids(directory):
     return {path.stem for path in directory.glob("*.jpg") if path.stem.isdecimal()}
 
 
-def verify_snapshot(root, snapshot_id):
+def verify_snapshot(root, snapshot_id, *, expected_tag=None):
     directory = snapshot_dir(root, snapshot_id)
     if directory.is_symlink():
         raise OSError(f"Refusing to use a linked snapshot directory: {directory}")
@@ -348,7 +361,12 @@ def verify_snapshot(root, snapshot_id):
     directory.chmod(0o700)
     if (directory / "images").is_symlink():
         raise OSError(f"Refusing to use a linked image directory: {directory}")
-    manifest = read_manifest(root, snapshot_id)
+    manifest = read_manifest_record(root, snapshot_id)
+    installed_tag = manifest.get("release")
+    if (expected_tag is not None and isinstance(installed_tag, str) and STABLE_TAG.fullmatch(installed_tag)
+            and installed_tag != expected_tag):
+        # A tag conflict cannot be repaired by re-extracting the same archive.
+        raise RuntimeError(f"Release tag mismatch for {snapshot_id}: installed {installed_tag}, incoming {expected_tag}.")
     validate_manifest(manifest, snapshot_id)
     verify_file(directory / "map.db", manifest["databaseSha256"])
     version, _, world, counts = validate_database(directory / "map.db")
@@ -400,7 +418,7 @@ def run(options, root, stage):
             raise ValueError(f"Archive SHA-256 mismatch: expected {snapshot_id}, received {actual}.")
     if exists:
         try:
-            if verify_snapshot(root, snapshot_id)["archiveBytes"] != size:
+            if verify_snapshot(root, snapshot_id, expected_tag=tag)["archiveBytes"] != size:
                 raise ValueError("Archive size does not match the installed snapshot.")
             return snapshot_id
         except (ValueError, FileNotFoundError, sqlite3.DatabaseError) as error:

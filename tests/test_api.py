@@ -300,6 +300,24 @@ def test_reader_rejects_database_writes_and_handles_a_damaged_database(site):
     assert response.status_code == 503 and response.json["error"] and response.cache_control.no_store
 
 
+def test_old_active_snapshot_with_bad_coordinates_never_serves_infinity(site):
+    client, install, root = site
+    version = install()
+    directory = root / "snapshots" / version.split("/")[-1]
+    db_path = directory / "map.db"
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("UPDATE MapMarker SET x=1e999 WHERE label='Vault 76'")
+    path = directory / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest.pop("coordinateValidation", None)  # Manifest from before the coordinate checks.
+    manifest["databaseSha256"] = hashlib.sha256(db_path.read_bytes()).hexdigest()
+    path.write_text(json.dumps(manifest))
+    for route in (version + f"/context/{WORLD}", "/api/status"):
+        response = client.get(route)
+        assert response.status_code == 503 and response.cache_control.no_store
+        assert response.json["error"] and b"Infinity" not in response.data
+
+
 def test_no_download_route_for_private_sources(site):
     client, install, _ = site
     version = install()

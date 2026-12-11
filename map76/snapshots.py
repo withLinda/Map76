@@ -30,12 +30,19 @@ def snapshot_dir(root, snapshot_id):
     return Path(root) / "snapshots" / snapshot_id
 
 
-def read_manifest(root, snapshot_id):
+def read_manifest_record(root, snapshot_id):
     directory = snapshot_dir(root, snapshot_id)
     manifest = json.loads((directory / "manifest.json").read_text())
     if (not isinstance(manifest, dict) or manifest.get("id") != snapshot_id
-            or manifest.get("archiveSha256") != snapshot_id
-            or not manifest.get("gameVersion") or not manifest.get("release")
+            or manifest.get("archiveSha256") != snapshot_id):
+        raise ValueError(f"Incomplete snapshot: {snapshot_id}")
+    return manifest
+
+
+def read_manifest(root, snapshot_id):
+    manifest = read_manifest_record(root, snapshot_id)
+    directory = snapshot_dir(root, snapshot_id)
+    if (not manifest.get("gameVersion") or not manifest.get("release")
             or not isinstance(manifest.get("worldSpaceId"), int)
             or not (directory / "map.db").is_file()
             or not (directory / "images" / f"{manifest['worldSpaceId']}.jpg").is_file()):

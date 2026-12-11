@@ -12,7 +12,7 @@ from werkzeug.exceptions import HTTPException
 
 from map76 import queries, tiles
 from map76.snapshots import DIGEST, active_snapshot_id, data_root, file_identity, read_manifest, snapshot_dir
-from map76.update import validate_manifest
+from map76.update import COORDINATE_VALIDATION, check_coordinates, validate_manifest
 
 
 PUBLIC_ASSETS = {
@@ -74,6 +74,8 @@ def checked_manifest(root, snapshot_id, manifest_file, db_file, image_directory)
     # The identity arguments invalidate this entry when a file or inventory changes.
     manifest = read_manifest(root, snapshot_id)
     validate_manifest(manifest, snapshot_id)
+    if manifest.get("coordinateValidation") != COORDINATE_VALIDATION:
+        check_coordinates(database())
     expected = {f"{space}.jpg" for space in manifest["imageSha256"]}
     with os.scandir(g.directory / "images") as entries:
         present = {entry.name for entry in entries if entry.is_file(follow_symlinks=False)}

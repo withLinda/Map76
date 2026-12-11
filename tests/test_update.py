@@ -142,6 +142,42 @@ def test_offline_digest_checked_even_when_claimed_id_already_exists(store, archi
     assert list((store / "snapshots").iterdir()) == [snapshot(store, good)]
 
 
+@pytest.mark.parametrize("table,column,value,where", [
+    ("Position", "x", "1e999", "instanceFormID=0x133B1"),
+    ("Position", "y", "-1e999", "instanceFormID=101"),
+    ("Position", "z", "NULL", "instanceFormID=0x12E11"),
+    ("MapMarker", "x", "NULL", "label='Vault 76'"),
+    ("MapMarker", "y", "1e999", "label='Foundation'"),
+    ("MapMarker", "x", "'unknown'", "label='Vault 76'"),
+])
+def test_rejects_invalid_served_coordinates(store, archive_factory, table, column, value, where):
+    good = archive_factory()
+    assert update.main(args(good)) == 0
+
+    def prepare(db):
+        # An older or less strict schema can contain NULL or non-numeric values.
+        db.executescript(f"""
+            ALTER TABLE {table} RENAME TO original;
+            CREATE TABLE {table} AS SELECT * FROM original;
+            DROP TABLE original;
+            INSERT INTO Position (instanceFormID, spaceFormID, referenceFormID, x, y, z,
+                lockLevel, label, initiallyDisabled, rotX, rotY, rotZ)
+            SELECT instanceFormID + 100000, spaceFormID, referenceFormID, x, y, z,
+                lockLevel, label, initiallyDisabled, rotX, rotY, rotZ FROM Position;
+            UPDATE {table} SET {column}={value} WHERE {where};
+        """)
+
+    bad = archive_factory(prepare=prepare)
+    assert update.main(args(bad)) == 1
+    assert active(store) == {"id": digest(good)}
+    assert not snapshot(store, bad).exists()
+
+
+def test_disabled_coordinates_are_not_served_or_required(store, archive_factory):
+    archive = archive_factory(after_groups="UPDATE Position SET x=1e999 WHERE initiallyDisabled=1")
+    assert update.main(args(archive)) == 0
+
+
 def test_damaged_database_not_selected(store, tmp_path):
     archive = tmp_path / "bad.zip"
     with zipfile.ZipFile(archive, "w") as output:
@@ -270,6 +306,25 @@ def test_stable_discovery_skips_other_channels_and_reuses_verified_digest(store,
     del responses[DOWNLOAD]
     assert update.main([]) == 0
     assert active(store) == {"id": digest(archive)}
+
+
+@pytest.mark.parametrize("mode", ["offline", "online", "offline repair"])
+def test_reused_digest_refuses_different_release_tag(store, archive_factory, monkeypatch, capsys, mode):
+    first = archive_factory()
+    other = archive_factory(members={"different": b"release"})
+    assert update.main(args(first)) == update.main(args(other)) == 0
+    directory = snapshot(store, first)
+    manifest = (directory / "manifest.json").read_bytes()
+    if mode == "offline repair":
+        (directory / "images" / f"{WORLD}.jpg").unlink()
+    incoming = "2.1.2.0"
+    if mode == "online":
+        github(monkeypatch, {LATEST: dict(release(first), tag_name=incoming)})
+    assert update.main([] if mode == "online" else args(first, tag=incoming)) == 1
+    message = capsys.readouterr().err
+    assert "tag" in message.lower() and "2.1.1.0" in message and incoming in message
+    assert active(store) == {"id": digest(other)}
+    assert (directory / "manifest.json").read_bytes() == manifest
 
 
 @pytest.mark.parametrize("problem", [
@@ -504,9 +559,13 @@ def test_repair_removes_unverified_interior_image(store, archive_factory):
     assert not image.exists()
 
 
-def test_rollback_checks_groups_in_older_snapshots_with_valid_file_hashes(store, archive_factory):
+@pytest.mark.parametrize("invalid", [
+    "UPDATE Position_PreGrouped SET label='wrong' WHERE initiallyDisabled=1",
+    "UPDATE MapMarker SET x=1e999",
+])
+def test_rollback_checks_older_snapshots_with_valid_file_hashes(store, archive_factory, invalid):
     good = archive_factory()
-    legacy = archive_factory(after_groups="UPDATE Position_PreGrouped SET label='wrong' WHERE initiallyDisabled=1")
+    legacy = archive_factory(after_groups=invalid)
     assert update.main(args(good)) == 0
     destination = snapshot(store, legacy)
     shutil.copytree(snapshot(store, good), destination)

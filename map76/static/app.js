@@ -78,9 +78,19 @@ function drawGrid(note) {
 }
 
 function overview() {
-  map.invalidateSize({pan: false});
+  map.invalidateSize();
   map.fitBounds(imageBounds, {animate: false});
   inOverview = true;
+}
+
+function updateArtStatus() {
+  if (!(background instanceof L.TileLayer)) return;
+  const name = space.world ? "Illustrated map" : "Interior map";
+  let status = name;
+  if (!imageBounds.contains(map.getCenter())) status = "Map center is outside the artwork";
+  else if (background.isLoading()) status = `Loading ${name.toLowerCase()}…`;
+  const surface = byId("surface");
+  if (surface.textContent !== status) surface.textContent = status;
 }
 
 function drawLandmarks() {
@@ -137,18 +147,17 @@ function showSpace(next) {
   byId("map-kind").textContent = space.world ? "WORLD MAP / OUTDOORS" : "CELL MAP / INTERIOR";
   map.setView(imageBounds.getCenter(), Math.min(3, map.getBoundsZoom(imageBounds, true)), {animate: false});
   if (space.image) {
-    const name = space.world ? "Illustrated map" : "Interior map";
     byId("surface").removeAttribute("title");
     const layer = L.tileLayer(`${prefix}/tiles/${space.id}/{z}/{x}/{y}.jpg`, {
       ...backgroundOptions, maxZoom: 6, maxNativeZoom: 4
     });
     background = layer;
-    layer.on("loading", () => { if (background === layer) byId("surface").textContent = `Loading ${name.toLowerCase()}…`; });
-    layer.on("load", () => { if (background === layer) byId("surface").textContent = name; });
+    layer.on("loading load", updateArtStatus);
     layer.on("tileerror", () => {
       if (background === layer) drawGrid("Map image could not load");
     });
     layer.addTo(map);
+    updateArtStatus();
   } else {
     drawGrid("Background unavailable");
   }
@@ -184,6 +193,7 @@ function updateDoor() {
 
 function showEntrance() {
   const doors = context.entrances;
+  map.invalidateSize();
   trip = {indoor: space, doors, center: map.getCenter(), zoom: map.getZoom(), pin: selectedPin};
   const first = doors[0];
   selectedPin = null;
@@ -210,14 +220,23 @@ function returnIndoors() {
   } else {
     showBrowse();
   }
+  // Measure the restored panel, heading and door bar before applying the saved view.
+  map.invalidateSize();
   map.setView(saved.center, saved.zoom, {animate: false});
   byId("door-action").focus({preventScroll: true});
 }
 
-function groupNotes(item) {
+function previewValue(value) {
+  if (value.length <= 64) return value;
+  const chars = Array.from(value);
+  return chars.length <= 64 ? value : chars.slice(0, 44).join("") + "…" + chars.slice(-12).join("");
+}
+
+function groupNotes(item, preview = false) {
   const notes = [];
   for (const [key, label] of [["lock", "Lock"], ["label", "Label"]]) {
-    if (item[key] !== "") notes.push(`${label}: ${item[key] ?? "unset"}`);
+    const value = item[key] ?? "unset";
+    if (value !== "") notes.push(`${label}: ${preview ? previewValue(value) : value}`);
   }
   return notes.join(" · ");
 }
@@ -262,7 +281,7 @@ function renderResults(data, offset) {
     total.setAttribute("aria-label", `${count(item.count)} ${item.count === 1 ? "placement" : "placements"}`);
     row.append(element("span", item.name, "result-title"), total,
       element("span", spaces.get(item.space).caption, "result-place"));
-    const notes = groupNotes(item);
+    const notes = groupNotes(item, true);
     if (notes) row.append(element("span", notes, "result-extra"));
     if (item.editor !== item.name) row.append(element("span", item.editor, "result-extra"));
     row.onclick = () => {
@@ -375,6 +394,7 @@ function renderPinPage(fit) {
   byId("pins-prev").disabled = offset === 0;
   byId("pins-next").disabled = !more;
   if (fit && items.length) {
+    map.invalidateSize();
     map.fitBounds(L.latLngBounds(items.map(position)), {padding: [28, 28], maxZoom: 4, animate: false});
   }
   if (items.length === 1) inspect(items[0], false, false);
@@ -393,7 +413,10 @@ function inspect(point, popup, center) {
   }
   info.append(values);
   byId("pin-detail").replaceChildren(info);
-  if (center) map.setView(position(point), Math.max(map.getZoom(), 3), {animate: false});
+  if (center) {
+    map.invalidateSize();
+    map.setView(position(point), Math.max(map.getZoom(), 3), {animate: false});
+  }
   map.closePopup();
   if (popup || center) L.popup({maxWidth: 230, offset: [0, -6], autoPan: popup})
     .setLatLng(position(point)).setContent(info.cloneNode(true)).openOn(map);
@@ -409,11 +432,12 @@ function initializeMap() {
   landmarks = L.layerGroup().addTo(map);
   pinLayer = L.layerGroup().addTo(map);
   map.on("moveend resize", drawLandmarks);
+  map.on("moveend resize", updateArtStatus);
   map.on("movestart", () => { inOverview = false; });
   map.on("zoomend", () => { byId("zoom-level").textContent = `Zoom ${map.getZoom()}`; });
   new ResizeObserver(() => {
     if (inOverview) overview();
-    else map.invalidateSize({pan: false});
+    else map.invalidateSize(); // Leaflet pans by the size delta to keep the same geographic center.
   }).observe(byId("map"));
 }
 
@@ -460,6 +484,7 @@ byId("panel-toggle").onclick = () => {
   const closed = document.querySelector(".panel").classList.toggle("collapsed");
   byId("panel-toggle").textContent = closed ? "Show panel" : "Hide panel";
   byId("panel-toggle").setAttribute("aria-expanded", String(!closed));
+  map?.invalidateSize();
 };
 byId("search-form").onsubmit = event => { event.preventDefault(); search(); };
 byId("query").oninput = () => search(0, 220);

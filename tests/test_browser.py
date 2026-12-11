@@ -228,6 +228,91 @@ def raster_pixel(page, space, zoom, u, v):
             box["y"] + (v / stride - row) * box["height"])
 
 
+@pytest.mark.parametrize("adjust_indoor_view", [False, True])
+def test_phone_stash_and_door_keep_their_view_across_panel_changes(chrome, installed, adjust_indoor_view):
+    url, install = installed
+    install(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
+    page = chrome.new_page(viewport={"width": 375, "height": 667}, has_touch=True, is_mobile=True)
+    page.set_default_timeout(5000)
+
+    def view(space, u, v):
+        # Measure a known point on the rendered artwork relative to the visible map center.
+        page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        zoom = float(page.locator("#zoom-level").inner_text().split()[-1])
+        x, y = raster_pixel(page, space, round(zoom), u, v)
+        box = page.locator("#map").bounding_box()
+        assert box["x"] < x < box["x"] + box["width"]
+        assert box["y"] < y < box["y"] + box["height"]
+        return zoom, x - box["x"] - box["width"] / 2, y - box["y"] - box["height"] / 2
+
+    stash = (INTERIOR, 1460.97, 404.16)
+    door = (WORLD, 1216.70, 1928.69)
+    try:
+        page.goto(url)
+        page.get_by_role("button", name="Caps stash", exact=True).tap()
+        page.locator(".result").filter(has_text=CELL).filter(has_not_text="Test locker").tap()
+        pw.expect(page.locator("#pin-detail")).to_contain_text("000133B1")
+        pw.expect(page.get_by_role("button", name="Show entrance")).to_be_visible()
+        if adjust_indoor_view:
+            page.get_by_role("button", name="Zoom out").tap()
+            pw.expect(page.locator("#zoom-level")).to_have_text("Zoom 3")
+            page.locator("#map").press("ArrowRight")
+            pw.expect(page.locator(".leaflet-pan-anim")).to_have_count(0)
+        indoor = view(*stash)
+        if adjust_indoor_view:
+            assert abs(indoor[1]) > 40
+        page.get_by_role("button", name="Hide panel").tap()
+        expanded = view(*stash)
+        page.get_by_role("button", name="Show entrance").tap()
+        pw.expect(page.locator(".leaflet-popup")).to_contain_text("00012E11")
+        outside = view(*door)
+        page.get_by_role("button", name="Show panel").tap()
+        contracted = view(*door)
+        page.get_by_role("button", name="Return indoors").tap()
+        pw.expect(page.locator("#pin-detail")).to_contain_text("000133B1")
+        pw.expect(page.get_by_role("button", name="Show entrance")).to_be_visible()
+        restored = view(*stash)
+        for before, after in [(indoor, expanded), (outside, contracted), (indoor, restored)]:
+            assert before[0] == after[0]
+            assert before[1:] == pytest.approx(after[1:], abs=2)
+    finally:
+        page.close()
+
+
+def test_phone_final_words_outside_artwork_and_back(chrome, installed):
+    url, install = installed
+
+    def brown_house(db):
+        db.execute("""INSERT INTO Space VALUES (7202047, 'StormBrownHouse', 'The Brown House', 0, 1,
+            2207.4825309515, -741.4785055518125, 2541.034938097, 0, 0)""")
+        db.execute("""INSERT INTO Entity (entityFormID,displayName,editorID,signature)
+            VALUES (9621980,'Final Words','RTSV_Note_IggyFinalWords','NOTE')""")
+        db.execute("""INSERT INTO Position (spaceFormID,referenceFormID,instanceFormID,x,y,z,label,
+            initiallyDisabled,rotX,rotY,rotZ) VALUES (7202047,9621980,0x0092D1E4,
+            2720.13256835938,1749.58166503906,1696.70361328125,'',0,0,0,0)""")
+
+    install(prepare=brown_house, members={"img/cell/StormBrownHouse.jpg": fixture_jpeg()})
+    page = chrome.new_page(viewport={"width": 375, "height": 667}, has_touch=True, is_mobile=True)
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("Final Words")
+        page.get_by_role("button", name=re.compile("Final Words.*The Brown House")).tap()
+        pw.expect(page.locator("#pin-detail")).to_contain_text("0092D1E4")
+        pw.expect(page.locator("#surface")).to_contain_text(re.compile("outside.*artwork", re.I))
+        # The marker is still at the selected location, even though there is no tile behind it.
+        box = page.locator("#map").bounding_box()
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        popup = page.locator(".leaflet-popup")
+        pw.expect(popup).to_contain_text("0092D1E4")
+        for value in ("2720.13", "1749.58", "1696.70"):
+            pw.expect(popup).to_contain_text(value)
+        page.get_by_role("button", name="Overview").tap()
+        pw.expect(page.locator("#surface")).to_have_text("Interior map")
+        pw.expect(page.locator('.leaflet-tile-loaded[src*="/tiles/7202047/"]').first).to_be_visible()
+    finally:
+        page.close()
+
+
 def test_landmarks_align_with_xyz_tiles_and_indoor_pin_accepts_touch(chrome, installed):
     url, install = installed
     install(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
@@ -340,6 +425,29 @@ def test_safe_lock_and_label_are_readable_on_narrow_desktop(chrome, installed):
                 }""", token)
                 assert visible, f"{token} is clipped"
             assert row.inner_text().index(level) < row.inner_text().index("LootPriorityPrewar_Safe_Wall")
+    finally:
+        page.close()
+
+
+def test_phone_ultra_long_lock_and_label_have_bounded_previews_and_full_details(chrome, installed):
+    url, install = installed
+    lock = "RequiresKey:" + "K" * 8000 + ":Blue"
+    label = "Test locker:" + "L" * 8000 + ":North"
+    install(prepare=lambda db: db.execute("UPDATE Position SET lockLevel=?, label=? WHERE instanceFormID=101",
+                                           (lock, label)))
+    page = chrome.new_page(viewport={"width": 375, "height": 667}, has_touch=True, is_mobile=True)
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("Test locker")
+        row = page.get_by_role("button", name=re.compile("RequiresKey:.*Test locker:"))
+        row.wait_for()
+        assert row.bounding_box()["height"] < 200
+        row.tap()
+        details = page.get_by_role("region", name="Selected result")
+        pw.expect(page.locator("#pin-detail")).to_contain_text("00000065")
+        accessible = details.aria_snapshot()
+        assert lock in accessible and label in accessible
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.close()
 
