@@ -5,11 +5,13 @@ const count = (n) => n.toLocaleString("en-US");
 const formId = (n) => n.toString(16).toUpperCase().padStart(8, "0");
 const coordinate = (n) => n.toFixed(2);
 const imageBounds = window.L?.latLngBounds([[-256, 0], [0, 256]]);
+const backgroundOptions = {bounds: imageBounds, noWrap: true, minZoom: -4, minNativeZoom: 0};
 const spaces = new Map();
 const requests = new Map();
 let prefix, map, background, landmarks, pinLayer, world, space, context;
 let group = null, trip = null, pinPage = null, selectedPin = null;
 let searchPage, searchOffset = 0, queryTimer, previousResult;
+let resultScroll = 0, inOverview = false;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -69,14 +71,16 @@ const CoordinateGrid = window.L?.GridLayer.extend({
 
 function drawGrid(note) {
   if (background) background.remove();
-  background = new CoordinateGrid({space, bounds: imageBounds, noWrap: true}).addTo(map);
+  background = new CoordinateGrid({...backgroundOptions, space}).addTo(map);
   byId("surface").textContent = "Coordinate grid";
   byId("surface").title = note;
   byId("map-kind").textContent = `${space.world ? "OUTDOORS" : "INTERIOR"} / ${note}`;
 }
 
 function overview() {
+  map.invalidateSize({pan: false});
   map.fitBounds(imageBounds, {animate: false});
+  inOverview = true;
 }
 
 function drawLandmarks() {
@@ -100,19 +104,20 @@ function drawLandmarks() {
 
 function loadContext() {
   context = null;
-  byId("door-bar").hidden = space.world && !trip;
-  byId("door-action").hidden = !trip;
-  byId("door-message").textContent = trip ? `Entrance to ${trip.indoor.caption}` : "Checking for outdoor entrances…";
+  const error = byId("context-error");
+  updateDoor();
   latest("context", `/context/${space.id}`, data => {
     context = data;
+    error.hidden = true;
     // Keep two well-known reference points readable in crowded overview views.
     const primary = (p) => Number(p.name === "Vault 76" || p.name === "Foundation");
     context.landmarks.sort((a, b) => primary(b) - primary(a));
     drawLandmarks();
     updateDoor();
   }, () => {
-    byId("door-bar").hidden = false;
-    retryMessage(byId("door-message"), space.world ? "Landmarks could not load." : "Entrances could not load.", loadContext);
+    error.hidden = false;
+    retryMessage(error, space.world ? "Landmarks could not load." : "Entrances could not load.", loadContext);
+    updateDoor();
   });
 }
 
@@ -125,6 +130,7 @@ function showSpace(next) {
   }
   space = next;
   context = null;
+  byId("context-error").hidden = true;
   landmarks.clearLayers();
   if (background) background.remove();
   byId("map-title").textContent = space.caption;
@@ -134,7 +140,7 @@ function showSpace(next) {
     const name = space.world ? "Illustrated map" : "Interior map";
     byId("surface").removeAttribute("title");
     const layer = L.tileLayer(`${prefix}/tiles/${space.id}/{z}/{x}/{y}.jpg`, {
-      bounds: imageBounds, noWrap: true, minZoom: 0, maxZoom: 6, maxNativeZoom: 4
+      ...backgroundOptions, maxZoom: 6, maxNativeZoom: 4
     });
     background = layer;
     layer.on("loading", () => { if (background === layer) byId("surface").textContent = `Loading ${name.toLowerCase()}…`; });
@@ -160,8 +166,13 @@ function updateDoor() {
     action.disabled = false;
     return;
   }
-  bar.hidden = space.world;
-  if (space.world || !context) return;
+  bar.hidden = space.world || !byId("context-error").hidden;
+  if (!context) {
+    action.hidden = true;
+    byId("door-message").textContent = "Checking for outdoor entrances…";
+    return;
+  }
+  if (space.world) return;
   const total = context.entrances.length;
   byId("door-message").textContent = total
     ? `${count(total)} direct outdoor ${total === 1 ? "entrance" : "entrances"}`
@@ -214,7 +225,11 @@ function groupNotes(item) {
 function showBrowse() {
   byId("browse").hidden = false;
   byId("selection").hidden = true;
-  if (previousResult?.isConnected) previousResult.focus({preventScroll: true});
+  if (previousResult?.isConnected) {
+    byId("panel-body").scrollTop = resultScroll;
+    previousResult.focus({preventScroll: true});
+    previousResult.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
 }
 
 function closeSelection() {
@@ -247,10 +262,12 @@ function renderResults(data, offset) {
     total.setAttribute("aria-label", `${count(item.count)} ${item.count === 1 ? "placement" : "placements"}`);
     row.append(element("span", item.name, "result-title"), total,
       element("span", spaces.get(item.space).caption, "result-place"));
-    const notes = [item.editor !== item.name && item.editor, groupNotes(item)].filter(Boolean).join(" · ");
+    const notes = groupNotes(item);
     if (notes) row.append(element("span", notes, "result-extra"));
+    if (item.editor !== item.name) row.append(element("span", item.editor, "result-extra"));
     row.onclick = () => {
       previousResult = row;
+      resultScroll = byId("panel-body").scrollTop;
       openGroup(item);
     };
     list.append(row);
@@ -269,7 +286,7 @@ function search(offset = 0, delay = 0) {
   byId("result-pager").hidden = true;
   const params = new URLSearchParams({q: byId("query").value.trim(), offset});
   if (byId("area").value) params.set("space", byId("area").value);
-  queryTimer = setTimeout(() => latest("search", `/search?${params}`, data => {
+  queryTimer = setTimeout(() => latest("search", `/search/v2?${params}`, data => {
     renderResults(data, offset);
     if (offset) byId("results-list").firstElementChild?.focus();
   }, () => retryMessage(byId("result-status"), "Search could not load.", () => search(offset))), delay);
@@ -384,7 +401,7 @@ function inspect(point, popup, center) {
 
 function initializeMap() {
   map = L.map("map", {
-    crs: L.CRS.Simple, minZoom: 0, maxZoom: 6, zoomSnap: .25, zoomDelta: 1,
+    crs: L.CRS.Simple, minZoom: backgroundOptions.minZoom, maxZoom: 6, zoomSnap: .25, zoomDelta: 1,
     preferCanvas: true, renderer: L.canvas({tolerance: 6}), attributionControl: false
   });
   map.createPane("labelPane").style.zIndex = 350;
@@ -392,8 +409,12 @@ function initializeMap() {
   landmarks = L.layerGroup().addTo(map);
   pinLayer = L.layerGroup().addTo(map);
   map.on("moveend resize", drawLandmarks);
+  map.on("movestart", () => { inOverview = false; });
   map.on("zoomend", () => { byId("zoom-level").textContent = `Zoom ${map.getZoom()}`; });
-  new ResizeObserver(() => map.invalidateSize({pan: false})).observe(byId("map"));
+  new ResizeObserver(() => {
+    if (inOverview) overview();
+    else map.invalidateSize({pan: false});
+  }).observe(byId("map"));
 }
 
 async function start() {

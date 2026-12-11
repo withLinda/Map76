@@ -473,4 +473,24 @@ def test_compact_group_selects_untransportable_lock_and_label_after_restart(site
         assert fresh.get(version + "/points", query_string=args).json["items"][0]["id"] == instance
     for token in ("9223372036854775808", "-9223372036854775809", "", "1.5"):
         assert fresh.get(version + "/points", query_string={"base": STASH, "space": WORLD, "group": token}
-                         ).status_code == 400
+                          ).status_code == 400
+
+
+def test_compact_key_accounts_for_encoded_lock_and_label_together(site):
+    client, install, root = site
+    pairs = [("", "é" * 700), ("é" * 350, "é" * 350), ("~" * 700, "~" * 700)]
+
+    def add_groups(db):
+        for index, (lock, label) in enumerate(pairs):
+            placement(db, 800 + index, lock=lock, label=label)
+        placement(db, 810, lock="a" * 900, label="b" * 900)
+
+    version = install(prepare=add_groups)
+    rows = client.get(version + "/search?q=caps+stash").json["items"]
+    fresh = create_app(root).test_client()
+    for index, pair in enumerate(pairs):
+        row = next(row for row in rows if (row["lock"], row["label"]) == pair)
+        assert "group" in row
+        args = {"space": row["space"], "base": row["base"], "group": row["group"]}
+        assert fresh.get(version + "/points", query_string=args).json["items"][0]["id"] == 800 + index
+    assert "group" not in next(row for row in rows if row["lock"] == "a" * 900)

@@ -302,3 +302,120 @@ def test_missing_map_library_gives_retry(chrome, installed):
         pw.expect(page.locator("#surface")).to_have_text("Illustrated map")
     finally:
         page.close()
+
+
+def safe_groups(db):
+    db.execute("UPDATE Entity SET displayName='Safe', editorID='LootPriorityPrewar_Safe_Wall' WHERE entityFormID=?",
+               (STASH,))
+    db.executemany("""INSERT INTO Position
+        (spaceFormID,referenceFormID,instanceFormID,lockLevel,label,x,y,z,rotX,rotY,rotZ,initiallyDisabled)
+        VALUES (?,?,?,?,?,1,2,3,0,0,0,0)""",
+        [(WORLD, STASH, 300 + i, f"Level{i}", "Office wall safe") for i in range(20)])
+
+
+def test_safe_lock_and_label_are_readable_on_narrow_desktop(chrome, installed):
+    url, install = installed
+    install(prepare=safe_groups)
+    page = chrome.new_page(viewport={"width": 1024, "height": 768})
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("safe")
+        for level in ("Level1", "Level2"):
+            row = page.locator(".result").filter(has_text=re.compile(rf"{level}\b"))
+            row.scroll_into_view_if_needed()
+            for token in (level, "Office wall safe"):
+                # Text can exist in the DOM but be painted outside an ellipsis.
+                visible = row.evaluate("""(row, text) => {
+                    const nodes = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+                    while (nodes.nextNode()) {
+                        const node = nodes.currentNode, index = node.data.indexOf(text);
+                        if (index < 0) continue;
+                        const range = document.createRange();
+                        range.setStart(node, index); range.setEnd(node, index + text.length);
+                        const box = row.getBoundingClientRect();
+                        return [...range.getClientRects()].every(r =>
+                            r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom);
+                    }
+                    return false;
+                }""", token)
+                assert visible, f"{token} is clipped"
+            assert row.inner_text().index(level) < row.inner_text().index("LootPriorityPrewar_Safe_Wall")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (667, 375)])
+def test_short_phone_overview_with_panel_open_and_after_resize(chrome, installed, width, height):
+    url, install = installed
+    install(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
+    page = chrome.new_page(viewport={"width": width, "height": height}, has_touch=True, is_mobile=True)
+    failed = []
+    page.on("response", lambda r: failed.append(r.url) if "/tiles/" in r.url and r.status != 200 else None)
+    try:
+        page.goto(url)
+        page.get_by_label("Search area").select_option(str(INTERIOR))
+        pw.expect(page.get_by_role("button", name="Show entrance")).to_be_visible()
+        page.get_by_role("button", name="Overview").tap()
+        tile = page.locator(f'.leaflet-tile-loaded[src$="/tiles/{INTERIOR}/0/0/0.jpg"]')
+        pw.expect(tile).to_be_visible()
+
+        def check_overview():
+            box, art = page.locator("#map").bounding_box(), tile.bounding_box()
+            assert art["width"] > 0
+            assert art["x"] >= box["x"] - 1 and art["y"] >= box["y"] - 1
+            assert art["x"] + art["width"] <= box["x"] + box["width"] + 1
+            assert art["y"] + art["height"] <= box["y"] + box["height"] + 1
+
+        check_overview()
+        expanded = page.locator("#map").bounding_box()
+        page.get_by_role("button", name="Hide panel").tap()
+        pw.expect(page.get_by_label("Search area")).to_be_hidden()
+        collapsed = page.locator("#map").bounding_box()
+        assert collapsed["width"] >= expanded["width"] and collapsed["height"] >= expanded["height"]
+        page.get_by_role("button", name="Overview").tap()
+        page.get_by_role("button", name="Show panel").tap()
+        page.wait_for_load_state("networkidle")
+        check_overview()
+        assert not failed
+    finally:
+        page.close()
+
+
+def test_outdoor_context_retry_survives_group_selection(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    page.route(f"**/context/{WORLD}", lambda route: route.abort(), times=1)
+    try:
+        page.goto(url)
+        retry = page.get_by_role("button", name="Try again")
+        pw.expect(retry).to_be_visible()
+        page.get_by_role("searchbox").fill("caps stash")
+        page.locator(".result").filter(has_text="Appalachia").click()
+        pw.expect(page.get_by_role("region", name="Pin details")).to_contain_text("00007EC7")
+        pw.expect(retry).to_be_visible()
+        retry.click()
+        pw.expect(retry).to_be_hidden()
+        page.get_by_role("button", name="Overview").click()
+        pw.expect(page.get_by_text("Vault 76", exact=True)).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_return_to_fifteenth_result_restores_focus_and_scroll(chrome, installed):
+    url, install = installed
+    install(prepare=safe_groups)
+    page = chrome.new_page(viewport={"width": 375, "height": 667}, has_touch=True, is_mobile=True)
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("safe")
+        result = page.locator(".result").nth(14)
+        result.scroll_into_view_if_needed()
+        old_y = result.bounding_box()["y"]
+        result.tap()
+        page.get_by_role("button", name="Back to results").tap()
+        pw.expect(result).to_be_focused()
+        pw.expect(result).to_be_in_viewport(ratio=1)
+        assert result.bounding_box()["y"] == pytest.approx(old_y, abs=2)
+    finally:
+        page.close()

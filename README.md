@@ -83,16 +83,24 @@ export MAP76_DATA=/var/lib/map76
   --tag 2.1.1.0 --sha256 c89d383eeabb5a8674d8fe85876b35caba24e6a067bca0d11d84b10b0fc63854
 ```
 
-**Roll back:** Pause the scheduled job first so it does not select the newer release again. List the installed snapshots, then enter the full ID of the one to restore:
+**Roll back:** Pause the scheduled job first so it does not select the newer release again. List the installed snapshots, then enter the full ID of the one to restore. The listing reports each missing or invalid manifest and continues. Rollback verifies the selected snapshot’s data before activating it.
 
 ```sh
 cd /srv/map76
 export MAP76_DATA=/var/lib/map76
 .venv/bin/python - <<'PY'
-import json, os
-from pathlib import Path
-for path in sorted(Path(os.environ["MAP76_DATA"]).glob("snapshots/*/manifest.json")):
-    info = json.loads(path.read_text())
+import sys
+from map76.snapshots import data_root, read_manifest
+from map76.update import validate_manifest
+
+root = data_root()
+for directory in sorted((root / "snapshots").glob("*")):
+    try:
+        info = read_manifest(root, directory.name)
+        validate_manifest(info, directory.name)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f"Skipping {directory.name}: {error}", file=sys.stderr)
+        continue
     print(info["id"], info["release"], info["gameVersion"], info["importedAt"])
 PY
 printf 'Snapshot ID to restore: '

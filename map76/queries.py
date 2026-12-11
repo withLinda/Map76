@@ -3,9 +3,13 @@
 import hashlib
 import json
 import sqlite3
+from urllib.parse import quote_plus
 
 
 EXACT_KEY_LIMIT = 1024
+# Combined encoded values. Reserve the rest of Gunicorn's 4094-byte request
+# line for the digest path, parameter names, decimal IDs, offset and HTTP version.
+EXACT_VALUE_BYTE_BUDGET = 3800
 
 
 def connect(path):
@@ -30,9 +34,12 @@ def page(db, sql, params, size, offset):
 
 
 def compact_key(space, base, lock, label):
-    if all(value is None or (len(value) <= EXACT_KEY_LIMIT and "\x00" not in value)
-           for value in (lock, label)):
-        return None
+    values = [value for value in (lock, label) if value is not None]
+    if all(len(value) <= EXACT_KEY_LIMIT and "\x00" not in value for value in values):
+        # URLSearchParams leaves '*' literal but encodes '~', unlike quote_plus.
+        encoded_bytes = sum(len(quote_plus(value, safe="*").replace("~", "%7E")) for value in values)
+        if encoded_bytes <= EXACT_VALUE_BYTE_BUDGET:
+            return None
     # JSON preserves null, empty strings, and field boundaries without normalization.
     fields = json.dumps([space, base, lock, label], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(fields.encode("utf-8")).hexdigest()

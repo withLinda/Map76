@@ -162,6 +162,7 @@ def create_app(data_dir=None):
         return queries.spaces(database(), g.manifest["imageSha256"])
 
     @version.get("/search")
+    @version.get("/search/v2")  # Fresh cache key for encoded-size-aware groups; keep old clients working.
     def search():
         args = arguments("q", "space", "offset")
         query = text(args, "q", 128) or ""

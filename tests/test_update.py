@@ -76,6 +76,25 @@ def test_offline_cli_publishes_only_verified_map_files(store, archive_factory):
                           ).fetchone() == (INTERIOR,)
 
 
+def test_readme_rollback_listing_continues_past_damaged_manifests(store, archive_factory):
+    archive = archive_factory()
+    assert update.main(args(archive)) == 0
+    # These sort before the installed digest. Include invalid JSON, wrong
+    # shape, missing fields, and a directory without its manifest.
+    names = [f"{n:064x}" for n in range(4)]
+    for name, content in zip(names, ["{", "null", "{}", None], strict=True):
+        directory = store / "snapshots" / name
+        directory.mkdir()
+        if content is not None:
+            (directory / "manifest.json").write_text(content)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    listing = readme.split("**Roll back:**", 1)[1].split(".venv/bin/python - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    run = subprocess.run([sys.executable, "-"], input=listing, capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.split()[:3] == [digest(archive), "2.1.1.0", "1.7.28.12"]
+    assert all(name in run.stderr for name in names)
+
+
 def test_duplicate_names_and_windows_image_case(store, archive_factory):
     def sister(db):
         db.execute("""INSERT INTO Space SELECT 123, 'Sister', spaceDisplayName, 0, 1,
