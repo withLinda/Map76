@@ -179,10 +179,12 @@ def create_app(data_dir=None):
             if lock is not None or label is not None:
                 abort(400, "Supply group or exact lock and label, not both.")
             token = args["group"]
-            if (not re.fullmatch(r"-?[0-9]{1,19}", token)
-                    or not -(1 << 63) <= int(token) < (1 << 63)):
+            if DIGEST.fullmatch(token):
+                keys = queries.group_keys(database(), space, base, token)
+            elif re.fullmatch(r"-?[0-9]{1,19}", token) and -(1 << 63) <= int(token) < (1 << 63):
+                keys = queries.legacy_group_keys(database(), space, base, int(token))
+            else:
                 abort(400, "Invalid group key.")
-            keys = queries.group_keys(database(), space, base, int(token))
             if keys is None:
                 return {"items": [], "more": False}
             lock, label = keys

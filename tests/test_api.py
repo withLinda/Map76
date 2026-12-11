@@ -384,6 +384,41 @@ def test_warm_and_new_tiles_read_restored_pixels_after_same_digest_repair(site, 
     assert tile_color(client.get(route + "0/1.jpg")) == pytest.approx((0, 128, 0), abs=3)
 
 
+def test_search_and_points_without_rowid(site):
+    client, install, _ = site
+    label = "Map locker " + "x" * 1024
+
+    def placements(db):
+        placement(db, 301, label=label, lock=None)
+        placement(db, 302, label=label, lock="")
+        placement(db, 303, label=label, lock=None, space=INTERIOR)
+
+    version = install(prepare=placements, after_groups="""
+        ALTER TABLE Position_PreGrouped RENAME TO old_groups;
+        CREATE TABLE Position_PreGrouped (
+            storage_key TEXT PRIMARY KEY, spaceFormID INTEGER NOT NULL, referenceFormID INTEGER NOT NULL,
+            lockLevel TEXT, label TEXT, count INTEGER NOT NULL, initiallyDisabled INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        INSERT INTO Position_PreGrouped SELECT printf('bucket-%d', rowid), * FROM old_groups;
+        DROP TABLE old_groups;
+    """)
+    reply = client.get(version + "/search", query_string={"q": "Door", "space": WORLD})
+    assert reply.status_code == 200
+    [ordinary] = reply.json["items"]
+    assert "group" not in ordinary
+    assert client.get(version + "/points", query_string=points_args(ordinary)).json["items"][0]["id"] == 0x12E11
+
+    rows = client.get(version + "/search?q=Map+locker").json["items"]
+    assert len(rows) == 3
+    expected = {(WORLD, None): 301, (WORLD, ""): 302, (INTERIOR, None): 303}
+    for row in rows:
+        args = {"space": row["space"], "base": row["base"], "group": row["group"]}
+        assert client.get(version + "/points", query_string=args).json == {
+            "items": [{"id": expected[row["space"], row["lock"]], "x": 1, "y": 2, "z": 3}], "more": False}
+        assert not client.get(version + "/points", query_string={**args, "group": "1"}).json["items"]
+    assert len({row["group"] for row in rows}) == 3
+
+
 def test_compact_group_selects_untransportable_lock_and_label_after_restart(site):
     client, install, root = site
     common = "Long key " + "🧭" * 4000
@@ -405,7 +440,7 @@ def test_compact_group_selects_untransportable_lock_and_label_after_restart(site
                 ("A\x00B", "Long with NUL"): 204}
     for row in rows:
         key = row["group"]
-        assert isinstance(key, str) and len(key) <= 20
+        assert isinstance(key, str) and len(key) == 64
         args = {"space": WORLD, "base": STASH, "group": key}
         reply = fresh.get(version + "/points", query_string=args)
         assert reply.json == {"items": [{"id": expected[(row["lock"], row["label"])], "x": 1, "y": 2, "z": 3}],
@@ -415,6 +450,10 @@ def test_compact_group_selects_untransportable_lock_and_label_after_restart(site
         assert fresh.get(version + "/points", query_string={**args, "label": ""}).status_code == 400
         assert fresh.get(version + "/points", query_string={**args, "group": "1" * 80}).status_code == 400
         assert not fresh.get(version + "/points", query_string={**args, "offset": 1}).json["items"]
+    # Older immutable search responses can still carry a decimal group key.
+    for key, instance in (("-9223372036854775808", 204), ("9223372036854775807", 203)):
+        args = {"space": WORLD, "base": STASH, "group": key}
+        assert fresh.get(version + "/points", query_string=args).json["items"][0]["id"] == instance
     for token in ("9223372036854775808", "-9223372036854775809", "", "1.5"):
         assert fresh.get(version + "/points", query_string={"base": STASH, "space": WORLD, "group": token}
                          ).status_code == 400

@@ -1,5 +1,7 @@
 """Read direct placement groups, points and map context from an imported database."""
 
+import hashlib
+import json
 import sqlite3
 
 
@@ -27,6 +29,15 @@ def page(db, sql, params, size, offset):
     return {"items": [dict(row) for row in rows[:size]], "more": len(rows) > size}
 
 
+def compact_key(space, base, lock, label):
+    if all(value is None or (len(value) <= EXACT_KEY_LIMIT and "\x00" not in value)
+           for value in (lock, label)):
+        return None
+    # JSON preserves null, empty strings, and field boundaries without normalization.
+    fields = json.dumps([space, base, lock, label], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(fields.encode("utf-8")).hexdigest()
+
+
 def search(db, text, space, offset):
     filters = ["g.initiallyDisabled = 0"]
     params = {}
@@ -41,7 +52,7 @@ def search(db, text, space, offset):
         filters.append(r"""(e.displayName LIKE :pattern ESCAPE '\' OR e.editorID LIKE :pattern ESCAPE '\'
                             OR g.label LIKE :pattern ESCAPE '\')""")
     result = page(db, f"""
-        SELECT g.rowid AS group_id, g.spaceFormID AS space, g.referenceFormID AS base, g.label, g.lockLevel AS lock,
+        SELECT g.spaceFormID AS space, g.referenceFormID AS base, g.label, g.lockLevel AS lock,
                coalesce(nullif(e.displayName, ''), e.editorID) AS name, e.editorID AS editor,
                e.signature AS category, g.count
         FROM Position_PreGrouped AS g JOIN Entity AS e ON e.entityFormID = g.referenceFormID
@@ -50,20 +61,31 @@ def search(db, text, space, offset):
         LIMIT :limit OFFSET :offset
     """, params, 50, offset)
     for item in result["items"]:
-        rowid = item.pop("group_id")
-        if any(value is not None and (len(value) > EXACT_KEY_LIMIT or "\x00" in value)
-               for value in (item["lock"], item["label"])):
-            # Row IDs are stable within one immutable database. Use a string so even
-            # signed 64-bit IDs outside JavaScript's safe-integer range round-trip.
-            item["group"] = str(rowid)
+        key = compact_key(item["space"], item["base"], item["lock"], item["label"])
+        if key is not None:
+            item["group"] = key
     return result
 
 
 def group_keys(db, space, base, group):
+    candidates = db.execute("""
+        SELECT lockLevel, label FROM Position_PreGrouped
+        WHERE spaceFormID = ? AND referenceFormID = ? AND initiallyDisabled = 0
+    """, (space, base))
+    for lock, label in candidates:
+        if compact_key(space, base, lock, label) == group:
+            return lock, label
+    return None
+
+
+def legacy_group_keys(db, space, base, rowid):
+    # Only older, already-cached search responses used the physical row ID.
+    if db.execute("PRAGMA main.table_list('Position_PreGrouped')").fetchone()["wr"]:
+        return None
     return db.execute("""
         SELECT lockLevel, label FROM Position_PreGrouped
         WHERE rowid = ? AND spaceFormID = ? AND referenceFormID = ? AND initiallyDisabled = 0
-    """, (group, space, base)).fetchone()
+    """, (rowid, space, base)).fetchone()
 
 
 def points(db, space, base, lock, label, offset):
