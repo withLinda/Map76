@@ -1,0 +1,313 @@
+import hashlib
+import io
+import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from PIL import Image
+
+from conftest import INTERIOR, STASH, WORLD, WORLD_IMAGE, fixture_jpeg
+from map76 import queries, update
+from map76.app import create_app
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch, archive_factory):
+    root = tmp_path / "map data #1?"
+    monkeypatch.setenv("MAP76_DATA", str(root))
+    app = create_app(root)
+    app.testing = True
+
+    def install(**kwargs):
+        archive = archive_factory(**kwargs)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert update.main(["--archive", str(archive), "--sha256", digest, "--tag", "2.1.1.0"]) == 0
+        return "/api/" + digest
+
+    return app.test_client(), install, root
+
+
+def placement(db, instance, *, space=WORLD, base=STASH, lock="", label="", destination=None, disabled=0):
+    db.execute("""INSERT INTO Position
+        (instanceFormID,spaceFormID,referenceFormID,x,y,z,lockLevel,label,
+         teleportsToFormID,initiallyDisabled,rotX,rotY,rotZ)
+        VALUES (?,?,?,1,2,3,?,?,?,?,0,0,0)""", (instance, space, base, lock, label, destination, disabled))
+
+
+def points_args(item):
+    return {key: item[key] for key in ("space", "base", "label", "lock") if item[key] is not None}
+
+
+def jpeg(color):
+    with io.BytesIO() as buffer:
+        Image.new("RGB", (256, 256), color).save(buffer, "JPEG")
+        return buffer.getvalue()
+
+
+def tile_color(response):
+    assert response.status_code == 200
+    assert response.mimetype == "image/jpeg"
+    with Image.open(io.BytesIO(response.data)) as tile:
+        assert tile.format == "JPEG"
+        assert tile.size == (256, 256)
+        return tile.getpixel((128, 128))
+
+
+def test_status_sees_first_import_replacement_and_rollback_without_restarting(site):
+    client, install, _ = site
+    status = client.get("/api/status")
+    assert status.status_code == 503
+    assert status.json["ready"] is False
+    assert "map76.update" in status.json["error"]
+    assert status.cache_control.no_store
+
+    old = install()
+    old_id = old.split("/")[-1]
+    status = client.get("/api/status")
+    assert status.json == {"ready": True, "id": old_id, "gameVersion": "1.7.28.12", "release": "2.1.1.0"}
+    assert status.cache_control.no_store
+    tile = f"/tiles/{WORLD}/1/1/0.jpg"
+    assert tile_color(client.get(old + tile)) == pytest.approx((0, 0, 255), abs=3)
+
+    new = install(prepare=lambda db: db.execute("UPDATE Entity SET displayName='Spare change' WHERE entityFormID=?",
+                                                (STASH,)), members={WORLD_IMAGE: jpeg("orange")})
+    assert client.get("/api/status").json["id"] == new.split("/")[-1]
+    assert tile_color(client.get(new + tile)) == pytest.approx((255, 165, 0), abs=3)
+    assert client.get(new + "/search?q=spare").json["items"]
+    assert client.get(old + "/search?q=spare").json == {"items": [], "more": False}
+    assert tile_color(client.get(old + tile)) == pytest.approx((0, 0, 255), abs=3)
+    assert update.main(["--rollback", old_id]) == 0
+    assert client.get("/api/status").json["id"] == old_id
+    assert client.get(new + "/search?q=spare").json["items"]
+
+
+def test_duplicate_spaces_have_own_ids_calibration_and_optional_image(site):
+    client, install, _ = site
+
+    def sister(db):
+        db.execute("""INSERT INTO Space SELECT 123,'Sister',spaceDisplayName,0,1,100,200,300,0,0
+                      FROM Space WHERE spaceFormID=?""", (INTERIOR,))
+        placement(db, 777, space=123)
+
+    version = install(prepare=sister, members={"img/cell/Sister.jpg": jpeg("orange")})
+    reply = client.get(version + "/spaces")
+    spaces = {space["id"]: space for space in reply.json}
+    assert spaces[WORLD] == {"id": WORLD, "name": "Appalachia", "editor": "APPALACHIA", "world": True,
+                             "cx": -500, "cy": 135, "range": 582550, "image": True}
+    assert spaces[INTERIOR] == {"id": INTERIOR, "name": "Vault-Tec Ag Research Center", "editor": "VTecAgCenter01",
+                                "world": False, "cx": -215.91340661793947, "cy": 1247.9536760821939,
+                                "range": 3820.86108751595, "image": False}
+    assert spaces[123] == {"id": 123, "name": spaces[INTERIOR]["name"], "editor": "Sister", "world": False,
+                           "cx": 100, "cy": 200, "range": 300, "image": True}
+    assert client.get(version + f"/tiles/{INTERIOR}/0/0/0.jpg").status_code == 404
+    assert tile_color(client.get(version + "/tiles/123/0/0/0.jpg")) == pytest.approx((255, 165, 0), abs=3)
+    assert client.get(version + "/context/123").json == {"landmarks": [], "entrances": []}
+    [sister_group] = client.get(version + "/search?space=123&q=caps+stash").json["items"]
+    assert sister_group["space"] == 123
+    assert client.get(version + "/points", query_string=points_args(sister_group)).json["items"] == [
+        {"id": 777, "x": 1, "y": 2, "z": 3}]
+    assert reply.cache_control.public and reply.cache_control.immutable
+
+
+def test_group_identity_round_trips_for_unnamed_objects_and_disabled_points_are_excluded(site):
+    client, install, _ = site
+    version = install(prepare=lambda db: placement(db, 200, lock=None))
+    reply = client.get(version + "/search", query_string={"q": "Caps  Stash", "space": WORLD})
+    assert reply.cache_control.immutable
+    assert reply.json["more"] is False
+    items = reply.json["items"]
+    assert len(items) == 2
+    assert {row["lock"] for row in items} == {None, ""}
+    for item in items:
+        assert item == {"space": WORLD, "base": STASH, "label": "", "lock": item["lock"],
+                        "name": "LPI_Loot_CapsStash_Tin", "editor": "LPI_Loot_CapsStash_Tin",
+                        "category": "LVLI", "count": 1}
+        points = client.get(version + "/points", query_string=points_args(item))
+        assert points.cache_control.immutable
+        expected = ({"id": 200, "x": 1, "y": 2, "z": 3} if item["lock"] is None else
+                    {"id": 0x7EC7, "x": 88494.2890625, "y": -41853.2109375, "z": 24880.638671875})
+        assert points.json == {"items": [expected], "more": False}
+
+    interior = client.get(version + "/search", query_string={"q": "caps stash", "space": INTERIOR}).json["items"]
+    assert {(row["lock"], row["label"]) for row in interior} == {("", ""), ("RequiresKey", "Test locker")}
+    found = [client.get(version + "/points", query_string=points_args(row)).json["items"][0] for row in interior]
+    assert sorted(found, key=lambda p: p["id"]) == [
+        {"id": 101, "x": 20, "y": -30, "z": 40},
+        {"id": 0x133B1, "x": -763.5094, "y": 2781.3699, "z": 312.7044},
+    ]
+
+
+def test_search_matches_literal_wildcards_backslashes_display_name_and_label(site):
+    client, install, _ = site
+    version = install(prepare=lambda db: placement(db, 200, base=100, label=r"100%_off\sale"))
+    for q in ("%", "%_", "\\", "off sale"):
+        reply = client.get(version + "/search", query_string={"q": q}).json
+        assert [row["label"] for row in reply["items"]] == [r"100%_off\sale"]
+    # '_' matches real underscores in the stash editor ID, but not the unlabelled door.
+    items = client.get(version + "/search", query_string={"q": "_"}).json["items"]
+    assert len(items) == 4 and all(row["base"] == STASH or row["label"] for row in items)
+    assert client.get(version + "/search?q=locker").json["items"][0]["label"] == "Test locker"
+    assert client.get(version + "/search?q=%27").json == {"items": [], "more": False}
+
+
+def test_search_and_points_page_through_whole_group_in_stable_order(site):
+    client, install, _ = site
+
+    def many(db):
+        for i in range(59):
+            placement(db, 1000 + i, label=f"Tied group {i:02d}")
+        for i in range(510):
+            placement(db, 2000 + i, label="Many")
+
+    version = install(prepare=many)
+
+    def pages(route, args):
+        first = client.get(version + route, query_string=args).json
+        assert first["items"] and first["more"] is True
+        second = client.get(version + route, query_string={**args, "offset": len(first["items"])}).json
+        assert second["items"] and second["more"] is False
+        assert client.get(version + route, query_string=args).json == first
+        all_items = first["items"] + second["items"]
+        assert client.get(version + route, query_string={**args, "offset": len(all_items)}).json == {
+            "items": [], "more": False}
+        return all_items
+
+    rows = pages("/search", {"space": WORLD, "q": "tied"})
+    assert sorted(r["label"] for r in rows) == [f"Tied group {i:02d}" for i in range(59)]
+    [group] = client.get(version + "/search?q=Many").json["items"]
+    assert group["count"] == 510
+    points = pages("/points", points_args(group))
+    assert [p["id"] for p in points] == list(range(2000, 2510))
+    assert any(row["space"] == INTERIOR for row in client.get(version + "/search?q=&space=").json["items"])
+
+
+def test_context_only_uses_enabled_direct_outdoor_doors_for_this_interior(site):
+    client, install, _ = site
+
+    def doors(db):
+        placement(db, 501, base=100, destination=INTERIOR, disabled=1)
+        placement(db, 502, base=100, space=INTERIOR, destination=INTERIOR)
+        placement(db, 503, base=100, destination=INTERIOR)
+        placement(db, 504, base=100, space=INTERIOR, destination=WORLD)
+
+    version = install(prepare=doors)
+    context = client.get(version + f"/context/{INTERIOR}")
+    assert context.json == {"landmarks": [], "entrances": [
+        {"id": 503, "space": WORLD, "x": 1, "y": 2, "z": 3},
+        {"id": 0x12E11, "space": WORLD, "x": -118731.046875, "y": 17103.208984375, "z": 2467.45385742187},
+    ]}
+    assert context.cache_control.immutable
+    assert client.get(version + f"/context/{WORLD}").json == {"landmarks": [
+        {"name": "Foundation", "x": 37448.71484375, "y": -102945.9921875},
+        {"name": "Vault 76", "x": -103674.5703125, "y": 93906.375},
+    ], "entrances": []}
+
+
+def test_parallel_viewport_tiles_use_xyz_top_left_and_are_repeatable(site):
+    client, install, _ = site
+    version = install(members={WORLD_IMAGE: fixture_jpeg()})
+    paths = ["1/1/0", "1/0/1", "4/15/0", "4/0/15", "4/15/15", "4/0/0"]
+    colors = [(0, 0, 255), (0, 128, 0), (0, 0, 255), (0, 128, 0), (255, 255, 0), (255, 0, 0)]
+
+    def request_tile(path):
+        return client.application.test_client().get(f"{version}/tiles/{WORLD}/{path}.jpg")
+
+    # Observe real JPEG reads on the server before opening the responses on the client.
+    with patch.object(Image, "open", wraps=Image.open) as image_open:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            viewport = list(pool.map(request_tile, paths))
+        assert image_open.call_count == 1
+    for path, response, color in zip(paths, viewport, colors, strict=True):
+        assert tile_color(response) == pytest.approx(color, abs=3)
+        assert response.cache_control.public and response.cache_control.immutable and response.cache_control.max_age > 0
+        assert request_tile(path).data == response.data
+
+
+def test_invalid_and_oversized_inputs_give_uncached_json_errors(site):
+    client, install, _ = site
+    version = install()
+    for suffix in ("/search?offset=-1", "/search?offset=1.2", "/search?offset=99999999999999",
+                   "/search?space=4no", "/search?space=4294967296", "/search?q=%00Door",
+                   "/search?q=" + "a" * 500, "/search?space=1&space=2", "/search?limit=99999",
+                   "/points?space=1", "/points?base=2", "/points?space=1&base=0x42",
+                   "/context/-1", f"/tiles/{WORLD}/5/0/0.jpg", f"/tiles/{WORLD}/4/0/16.jpg",
+                   f"/tiles/{WORLD}/1/2/1.jpg", f"/tiles/{WORLD}/0/-1/0.jpg"):
+        response = client.get(version + suffix)
+        assert response.status_code == 400, suffix
+        assert response.json["error"] and response.cache_control.no_store
+    for suffix in ("/search?space=222", "/context/222", "/points?space=222&base=100", "/tiles/222/0/0/0.jpg"):
+        response = client.get(version + suffix)
+        assert response.status_code == 404, suffix
+        assert response.json["error"] and response.cache_control.no_store
+    assert client.get("/api/not-a-digest/spaces").status_code == 400
+    unknown = client.get("/api/" + "0" * 64 + "/spaces")
+    assert unknown.status_code == 404 and unknown.json["error"]
+
+
+def test_missing_data_and_incomplete_version_never_serve_cached_success(site):
+    client, install, root = site
+    version = install()
+    assert client.get(version + "/spaces").status_code == 200
+    (root / "snapshots" / version.split("/")[-1] / "map.db").unlink()
+    assert client.get("/api/status").json["ready"] is False
+    response = client.get(version + "/spaces")
+    assert response.status_code == 503 and response.json["error"] and response.cache_control.no_store
+    for bad in ("{", "[]", '{"id":3}'):
+        (root / "active.json").write_text(bad)
+        response = client.get("/api/status")
+        assert response.status_code == 503 and response.json["ready"] is False
+
+
+@pytest.mark.parametrize("damage", ["release", "inventory", "interior_image"])
+def test_incomplete_snapshot_is_unavailable_to_status_and_version_routes(site, damage):
+    client, install, root = site
+    version = install(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
+    directory = root / "snapshots" / version.split("/")[-1]
+    if damage == "interior_image":
+        (directory / "images" / f"{INTERIOR}.jpg").unlink()
+    else:
+        path = directory / "manifest.json"
+        manifest = json.loads(path.read_text())
+        if damage == "release":
+            manifest["release"] = ["2.1.1.0"]
+        else:
+            del manifest["imageSha256"][str(WORLD)]
+        path.write_text(json.dumps(manifest))
+    status = client.get("/api/status")
+    assert status.status_code == 503 and status.json["ready"] is False
+    for route in ("/search", f"/tiles/{WORLD}/0/0/0.jpg"):
+        response = client.get(version + route)
+        assert response.status_code == 503 and response.json["error"] and response.cache_control.no_store
+
+
+def test_reader_rejects_database_writes_and_handles_a_damaged_database(site):
+    client, install, root = site
+    version = install()
+    path = root / "snapshots" / version.split("/")[-1] / "map.db"
+    with closing(queries.connect(path)) as db:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            db.execute("DELETE FROM Position")
+    path.write_bytes(b"broken fixture")
+    status = client.get("/api/status")
+    assert status.status_code == 503 and status.json["ready"] is False
+    response = client.get(version + "/search")
+    assert response.status_code == 503 and response.json["error"] and response.cache_control.no_store
+
+
+def test_no_download_route_for_private_sources(site):
+    client, install, _ = site
+    version = install()
+    directory = "/snapshots/" + version.split("/")[-1]
+    for prefix in ("", "/static", "/data", "/static/data"):
+        for suffix in ("/map.db", "/manifest.json", f"/images/{WORLD}.jpg"):
+            assert client.get(prefix + directory + suffix).status_code == 404
+
+
+def test_rejects_data_directory_inside_public_static_folder(site):
+    client, _, _ = site
+    with pytest.raises(ValueError, match="static"):
+        create_app(Path(client.application.static_folder) / "map data")
