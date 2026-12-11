@@ -7,5 +7,5 @@
 - [x] Review the proposed design with Linda.
 - [x] Write the agreed design in the project.
 - [x] Check the design for gaps and contradictions.
-- [ ] Get Linda's review of the written design.
-- [ ] Prepare the implementation plan for review.
+- [x] Get Linda's review of the written design.
+- [x] Prepare the implementation plan for review.
