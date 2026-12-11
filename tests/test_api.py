@@ -419,6 +419,23 @@ def test_search_and_points_without_rowid(site):
     assert len({row["group"] for row in rows}) == 3
 
 
+def test_legacy_decimal_key_uses_declared_rowid_on_without_rowid_table(site):
+    client, install, _ = site
+    version = install(prepare=lambda db: placement(db, 301, label="x" * 1025), after_groups="""
+        ALTER TABLE Position_PreGrouped RENAME TO old_groups;
+        CREATE TABLE Position_PreGrouped (
+            RowID INTEGER PRIMARY KEY, spaceFormID INTEGER NOT NULL, referenceFormID INTEGER NOT NULL,
+            lockLevel TEXT, label TEXT, count INTEGER NOT NULL, initiallyDisabled INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        INSERT INTO Position_PreGrouped
+        SELECT CASE WHEN length(label) > 1024 THEN 5 ELSE rowid + 10 END, * FROM old_groups;
+        DROP TABLE old_groups;
+    """)
+    response = client.get(version + "/points", query_string={"space": WORLD, "base": STASH, "group": "5"})
+    assert response.status_code == 200
+    assert response.json == {"items": [{"id": 301, "x": 1, "y": 2, "z": 3}], "more": False}
+
+
 def test_compact_group_selects_untransportable_lock_and_label_after_restart(site):
     client, install, root = site
     common = "Long key " + "🧭" * 4000

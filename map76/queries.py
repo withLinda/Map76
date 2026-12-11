@@ -79,9 +79,11 @@ def group_keys(db, space, base, group):
 
 
 def legacy_group_keys(db, space, base, rowid):
-    # Only older, already-cached search responses used the physical row ID.
+    # WITHOUT ROWID removes the implicit column, but permits a declared one.
     if db.execute("PRAGMA main.table_list('Position_PreGrouped')").fetchone()["wr"]:
-        return None
+        columns = db.execute("PRAGMA main.table_xinfo('Position_PreGrouped')")
+        if not any(column["name"].lower() == "rowid" for column in columns):
+            return None
     return db.execute("""
         SELECT lockLevel, label FROM Position_PreGrouped
         WHERE rowid = ? AND spaceFormID = ? AND referenceFormID = ? AND initiallyDisabled = 0
