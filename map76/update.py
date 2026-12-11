@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 from PIL import Image
 
 from .snapshots import (
-    DIGEST, data_root, read_manifest, select_snapshot, snapshot_dir, sync_dir,
+    DIGEST, data_root, exchange_directories, read_manifest, select_snapshot, snapshot_dir, sync_dir,
     update_workspace, write_json,
 )
 
@@ -367,20 +367,8 @@ def install_snapshot(fresh, directory):
     if not directory.exists():
         fresh.rename(directory)
         return
-    # Repair only from a fully verified build of the identical archive. Keep
-    # the directory reachable; open readers retain their inodes. A retry can
-    # finish interrupted replacements. The new manifest is published last.
-    images = directory / "images"
-    images.mkdir(exist_ok=True)
-    extra = image_ids(images) - image_ids(fresh / "images")
-    for image in (fresh / "images").iterdir():
-        os.replace(image, images / image.name)
-    for space_id in extra:
-        (images / f"{space_id}.jpg").unlink()
-    sync_dir(images)
-    os.replace(fresh / "map.db", directory / "map.db")
-    os.replace(fresh / "manifest.json", directory / "manifest.json")
-    sync_dir(directory)
+    exchange_directories(fresh, directory)
+    sync_dir(fresh.parent)
 
 
 def run(options, root, stage):

@@ -1,10 +1,13 @@
 """Storage shared by the importer and readers of immutable map snapshots."""
 
+import ctypes
+import errno
 import fcntl
 import json
 import os
 import re
 import shutil
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -48,6 +51,33 @@ def sync_dir(path):
         os.close(fd)
 
 
+def exchange_directories(staged, installed):
+    """Swap two complete trees, leaving the old tree in private staging."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(staged), os.fsencode(installed)
+    if sys.platform == "darwin":
+        rename = getattr(libc, "renamex_np", None)
+        argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        args = (src, dst, 2)  # RENAME_SWAP
+    elif sys.platform == "linux":
+        rename = getattr(libc, "renameat2", None)
+        argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        args = (-100, src, -100, dst, 2)  # AT_FDCWD, RENAME_EXCHANGE
+    else:
+        rename = None
+    if rename is not None:
+        rename.argtypes = argtypes
+        rename.restype = ctypes.c_int
+        if rename(*args) == 0:
+            return
+        error = ctypes.get_errno()
+        if error not in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.EXDEV):
+            raise OSError(error, os.strerror(error), installed)
+    raise OSError("Atomic directory exchange is unavailable; repair was not published. "
+                  "Use --rollback ID for a healthy snapshot, or import the verified ZIP into a "
+                  "new MAP76_DATA directory and switch the service to it.")
+
+
 def write_json(path, value):
     with path.open("x", encoding="utf-8") as out:
         json.dump(value, out, indent=2, allow_nan=False)
@@ -61,7 +91,11 @@ def update_workspace(root):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / ".update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        (root / "snapshots").mkdir(exist_ok=True)
+        snapshots = root / "snapshots"
+        snapshots.mkdir(mode=0o700, exist_ok=True)
+        if snapshots.is_symlink():
+            raise OSError(f"Refusing to use a linked snapshots directory: {snapshots}")
+        snapshots.chmod(0o700)
         # Only this lock holder owns the staging directory. A killed writer
         # can leave it behind, but no reader ever resolves a snapshot here.
         stage = root / ".map76-stage"

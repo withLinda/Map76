@@ -1,3 +1,5 @@
+import ctypes
+import errno
 import hashlib
 import io
 import json
@@ -12,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -341,9 +344,15 @@ def test_snapshot_is_private_even_under_shared_root(store, archive_factory):
     run = subprocess.run([sys.executable, "-m", "map76.update", *args(archive)], umask=0)
     assert run.returncode == 0
     directory = snapshot(store, archive)
+    assert directory.parent.stat().st_mode & 0o777 == 0o700
     assert directory.stat().st_mode & 0o777 == 0o700
+    retained = archive_factory(members={"old": b""})
+    assert update.main(args(retained)) == 0
+    snapshot(store, retained).chmod(0o755)
+    directory.parent.chmod(0o755)
     directory.chmod(0o755)  # Directory made by the original importer.
     assert update.main(["--rollback", digest(archive)]) == 0
+    assert directory.parent.stat().st_mode & 0o777 == 0o700
     assert directory.stat().st_mode & 0o777 == 0o700
 
 
@@ -377,34 +386,83 @@ def test_offline_refuses_nonstable_release_tag(store, archive_factory, tag):
     assert not (store / "active.json").exists()
 
 
-def test_offline_repair_uses_verified_bytes_before_switching(store, archive_factory, monkeypatch):
+@pytest.mark.parametrize("unsupported", ["missing syscall", "filesystem"])
+def test_offline_repair_uses_verified_bytes_before_switching(store, archive_factory, monkeypatch, capsys, unsupported):
     damaged = archive_factory()
     healthy = archive_factory(members={"other": b""})
     assert update.main(args(damaged)) == update.main(args(healthy)) == 0
     directory = snapshot(store, damaged)
     (directory / "map.db").write_bytes(b"corrupt")
     (directory / "manifest.json").write_text("{}")
+    image = directory / "images" / f"{WORLD}.jpg"
+    image.write_bytes(b"old image")
+    before = directory.stat().st_ino
     bad_args = args(damaged)
     bad_args[1] = str(healthy)
     assert update.main(bad_args) == 1
     assert (directory / "map.db").read_bytes() == b"corrupt"
     assert active(store) == {"id": digest(healthy)}
-    replace = os.replace
+    def not_supported(*args):
+        ctypes.set_errno(errno.ENOTSUP)
+        return -1
 
-    def interrupted(src, dst):
-        if Path(dst) == directory / "map.db":
-            assert snapshots.active_manifest(store)["id"] == digest(healthy)
-            raise OSError("injected interruption during repair")
-        return replace(src, dst)
-
+    libc = SimpleNamespace()
+    if unsupported == "filesystem":
+        libc.renamex_np = libc.renameat2 = not_supported
     with monkeypatch.context() as m:
-        m.setattr(os, "replace", interrupted)
+        m.setattr(ctypes, "CDLL", lambda *a, **kw: libc)
         assert update.main(args(damaged)) == 1
+    assert "--rollback" in capsys.readouterr().err
     assert active(store) == {"id": digest(healthy)}
+    assert directory.stat().st_ino == before
+    assert (directory / "manifest.json").read_text() == "{}"
+    assert image.read_bytes() == b"old image"
     assert (directory / "map.db").read_bytes() == b"corrupt"
     assert update.main(args(damaged)) == 0
     assert digest(directory / "map.db") == digest(damaged.parent / "Mappalachia.db")
     assert update.main(["--rollback", digest(healthy)]) == 0
+
+
+def test_repair_swap_precedes_selection_and_survives_fault(store, archive_factory, monkeypatch):
+    target = archive_factory()
+    healthy = archive_factory(members={"other": b""})
+    assert update.main(args(target)) == update.main(args(healthy)) == 0
+    directory = snapshot(store, target)
+    image = directory / "images" / f"{WORLD}.jpg"
+    image.write_bytes(b"old image")
+    (directory / "map.db").write_bytes(b"old database")
+    (directory / "manifest.json").write_text("{}")
+    old_inode = directory.stat().st_ino
+    healthy_dir = snapshot(store, healthy)
+    healthy_inode = healthy_dir.stat().st_ino
+    sync = update.sync_dir
+
+    def fail_after_swap(path):
+        if path == store / ".map76-stage":
+            displaced = path / "snapshot"
+            assert displaced.stat().st_ino == old_inode
+            assert (displaced / "map.db").read_bytes() == b"old database"
+            assert (displaced / "manifest.json").read_text() == "{}"
+            raise OSError("injected sync error after publication")
+        sync(path)
+
+    with image.open("rb") as old_image, (directory / "map.db").open("rb") as old_db:
+        with monkeypatch.context() as m:
+            m.setattr(update, "sync_dir", fail_after_swap)
+            assert update.main(args(target)) == 1
+        assert old_image.read() == b"old image"
+        assert old_db.read() == b"old database"
+    assert active(store) == {"id": digest(healthy)}
+    assert healthy_dir.stat().st_ino == healthy_inode
+    assert snapshots.read_manifest(store, digest(healthy))["id"] == digest(healthy)
+    assert directory.stat().st_ino != old_inode
+    assert snapshots.read_manifest(store, digest(target))["id"] == digest(target)
+    assert digest(directory / "map.db") == digest(target.parent / "Mappalachia.db")
+    assert image.read_bytes() == fixture_jpeg()
+    repaired_inode = directory.stat().st_ino
+    assert update.main(args(target)) == 0
+    assert active(store) == {"id": digest(target)}
+    assert directory.stat().st_ino == repaired_inode
 
 
 def test_only_installed_snapshot_can_be_repaired_in_place(store, archive_factory):
