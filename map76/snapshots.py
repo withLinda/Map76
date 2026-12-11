@@ -19,6 +19,11 @@ def data_root(directory=None):
     return Path(directory if directory is not None else os.environ.get("MAP76_DATA", "data"))
 
 
+def file_identity(stat):
+    """Distinguish replacements and in-place changes, including within a snapshot ID."""
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def snapshot_dir(root, snapshot_id):
     if not isinstance(snapshot_id, str) or not DIGEST.fullmatch(snapshot_id):
         raise ValueError("Expected a 64-character lowercase snapshot ID.")
@@ -38,9 +43,13 @@ def read_manifest(root, snapshot_id):
     return manifest
 
 
-def active_manifest(root):
+def active_snapshot_id(root):
     pointer = json.loads((Path(root) / "active.json").read_text())
-    return read_manifest(root, pointer["id"])
+    return pointer["id"]
+
+
+def active_manifest(root):
+    return read_manifest(root, active_snapshot_id(root))
 
 
 def sync_dir(path):

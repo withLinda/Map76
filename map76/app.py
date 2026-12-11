@@ -1,8 +1,9 @@
 """HTTP access to versioned Mappalachia map snapshots."""
 
 import os
+import re
 import sqlite3
-from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 
 from flask import Blueprint, Flask, Response, abort, g, request
@@ -10,8 +11,27 @@ from PIL import Image
 from werkzeug.exceptions import HTTPException
 
 from map76 import queries, tiles
-from map76.snapshots import DIGEST, active_manifest, data_root, read_manifest, snapshot_dir
+from map76.snapshots import DIGEST, active_snapshot_id, data_root, file_identity, read_manifest, snapshot_dir
 from map76.update import validate_manifest
+
+
+PUBLIC_ASSETS = {
+    "index.html", "app.js", "style.css",
+    "vendor/leaflet/leaflet.css", "vendor/leaflet/leaflet.js", "vendor/leaflet/LICENSE",
+    "vendor/leaflet/images/layers.png", "vendor/leaflet/images/layers-2x.png",
+    "vendor/leaflet/images/marker-icon.png", "vendor/leaflet/images/marker-icon-2x.png",
+    "vendor/leaflet/images/marker-shadow.png",
+}
+
+
+class MapApp(Flask):
+    def send_static_file(self, filename):
+        if filename not in PUBLIC_ASSETS:
+            abort(404)
+        path = Path(self.static_folder).resolve() / filename
+        if path.resolve() != path:
+            abort(404)
+        return super().send_static_file(filename)
 
 
 def number(value, name, maximum=0xFFFFFFFF):
@@ -49,19 +69,37 @@ def get_space(space_id):
     return row
 
 
-def check_inventory(directory, manifest):
-    validate_manifest(manifest, directory.name)
+@lru_cache(maxsize=32)
+def checked_manifest(root, snapshot_id, manifest_file, db_file, image_directory):
+    # The identity arguments invalidate this entry when a file or inventory changes.
+    manifest = read_manifest(root, snapshot_id)
+    validate_manifest(manifest, snapshot_id)
     expected = {f"{space}.jpg" for space in manifest["imageSha256"]}
-    with os.scandir(directory / "images") as entries:
+    with os.scandir(g.directory / "images") as entries:
         present = {entry.name for entry in entries if entry.is_file(follow_symlinks=False)}
     if not expected.issubset(present):
         raise ValueError("Missing map image.")
+    row = database().execute("SELECT value FROM Meta WHERE key = 'GameVersion'").fetchone()
+    if row is None or row["value"] != manifest["gameVersion"]:
+        raise ValueError("Database and manifest versions differ.")
+    return manifest
+
+
+def ready_manifest(root, snapshot_id):
+    g.directory = snapshot_dir(root, snapshot_id)
+    return checked_manifest(root, snapshot_id, file_identity((g.directory / "manifest.json").stat()),
+                            file_identity((g.directory / "map.db").stat()),
+                            file_identity((g.directory / "images").stat()))
 
 
 def create_app(data_dir=None):
-    app = Flask(__name__)
+    app = MapApp(__name__)
     root = data_root(data_dir).resolve()
-    if root.is_relative_to(Path(app.static_folder).resolve()):
+    public = Path(app.static_folder).resolve()
+    # A not-yet-created data path can descend from a differently cased alias.
+    if root.is_relative_to(public) or (public.exists() and any(
+        parent.exists() and parent.samefile(public) for parent in (root, *root.parents)
+    )):
         raise ValueError("The map data directory must be outside the public static folder.")
 
     version = Blueprint("version", __name__, url_prefix="/api/<snapshot_id>")
@@ -70,13 +108,7 @@ def create_app(data_dir=None):
     def status():
         arguments()
         try:
-            manifest = active_manifest(root)
-            directory = snapshot_dir(root, manifest["id"])
-            check_inventory(directory, manifest)
-            with closing(queries.connect(directory / "map.db")) as db:
-                row = db.execute("SELECT value FROM Meta WHERE key = 'GameVersion'").fetchone()
-                if row is None or row["value"] != manifest["gameVersion"]:
-                    raise ValueError("Database and manifest versions differ.")
+            manifest = ready_manifest(root, active_snapshot_id(root))
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             return {"ready": False, "error": "No ready map. An operator can run python -m map76.update."}, 503
         return {key: manifest[key] for key in ("id", "release", "gameVersion")} | {"ready": True}
@@ -86,13 +118,12 @@ def create_app(data_dir=None):
         snapshot_id = values.pop("snapshot_id")
         if not DIGEST.fullmatch(snapshot_id):
             abort(400, "Expected a 64-character lowercase snapshot ID.")
-        g.directory = snapshot_dir(root, snapshot_id)
-        if not g.directory.is_dir():
+        directory = snapshot_dir(root, snapshot_id)
+        if not directory.is_dir():
             abort(404, "Unknown snapshot.")
         try:
-            g.manifest = read_manifest(root, snapshot_id)
-            check_inventory(g.directory, g.manifest)
-        except (OSError, ValueError, KeyError):
+            g.manifest = ready_manifest(root, snapshot_id)
+        except (OSError, ValueError, KeyError, sqlite3.Error):
             abort(503, "This map snapshot is incomplete.")
 
     @app.teardown_request
@@ -139,11 +170,22 @@ def create_app(data_dir=None):
 
     @version.get("/points")
     def points():
-        args = arguments("space", "base", "lock", "label", "offset")
+        args = arguments("space", "base", "lock", "label", "group", "offset")
         space, base = number(args.get("space"), "space"), number(args.get("base"), "base")
         offset = number(args.get("offset", "0"), "offset", 0x7FFFFFFF)
-        lock, label = text(args, "lock", 1024), text(args, "label", 1024)
+        lock, label = text(args, "lock", queries.EXACT_KEY_LIMIT), text(args, "label", queries.EXACT_KEY_LIMIT)
         get_space(space)
+        if "group" in args:
+            if lock is not None or label is not None:
+                abort(400, "Supply group or exact lock and label, not both.")
+            token = args["group"]
+            if (not re.fullmatch(r"-?[0-9]{1,19}", token)
+                    or not -(1 << 63) <= int(token) < (1 << 63)):
+                abort(400, "Invalid group key.")
+            keys = queries.group_keys(database(), space, base, int(token))
+            if keys is None:
+                return {"items": [], "more": False}
+            lock, label = keys
         return queries.points(database(), space, base, lock, label, offset)
 
     @version.get("/context/<space>")

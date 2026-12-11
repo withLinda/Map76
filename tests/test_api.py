@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -8,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from flask import Flask
 from PIL import Image
 
 from conftest import INTERIOR, STASH, WORLD, WORLD_IMAGE, fixture_jpeg
@@ -311,3 +313,108 @@ def test_rejects_data_directory_inside_public_static_folder(site):
     client, _, _ = site
     with pytest.raises(ValueError, match="static"):
         create_app(Path(client.application.static_folder) / "map data")
+
+
+def test_static_serves_only_listed_client_assets(site, tmp_path):
+    client, _, _ = site
+    client.application.static_folder = str(tmp_path / "public")
+    public = Path(client.application.static_folder)
+    (public / "vendor/leaflet").mkdir(parents=True)
+    for name in ("app.js", "vendor/leaflet/leaflet.css", "map.db", "vendor/leaflet/data.zip"):
+        (public / name).write_text(name)
+    (public / "style.css").symlink_to(public / "map.db")
+    for name in ("app.js", "vendor/leaflet/leaflet.css"):
+        assert client.get("/static/" + name).data == name.encode()
+    for name in ("map.db", "vendor/leaflet/data.zip", "style.css"):
+        assert client.get("/static/" + name).status_code == 404
+
+
+def test_static_rejects_case_alias_with_nonexistent_data_descendants(tmp_path, monkeypatch):
+    public = tmp_path / "static"
+    public.mkdir()
+    alias = tmp_path / "STATIC"
+    if not alias.exists():
+        # On case-sensitive volumes, exercise an equivalent filesystem alias.
+        alias.symlink_to(public, target_is_directory=True)
+    assert alias.samefile(public)
+    monkeypatch.setattr(Flask, "static_folder", property(lambda self: str(public), Flask.static_folder.fset))
+    with pytest.raises(ValueError, match="static"):
+        create_app(alias / "not-yet-created" / "map data")
+
+
+@pytest.mark.parametrize("replace", ["manifest", "database"])
+def test_version_mismatch_blocks_all_warm_routes_until_repaired(site, replace):
+    client, install, root = site
+    version = install()
+    routes = ["/api/status", *(version + suffix for suffix in
+              ("/spaces", "/search", f"/points?space={WORLD}&base={STASH}",
+               f"/context/{WORLD}", f"/tiles/{WORLD}/0/0/0.jpg"))]
+    assert all(client.get(url).status_code == 200 for url in routes)
+    path = root / "snapshots" / version.split("/")[-1] / ("manifest.json" if replace == "manifest" else "map.db")
+    original = path.read_bytes()
+    temporary = path.with_suffix(".replacement")
+    temporary.write_bytes(original)
+    if replace == "manifest":
+        temporary.write_bytes(original.replace(b"1.7.28.12", b"1.7.28.13"))
+    else:
+        with closing(sqlite3.connect(temporary)) as db, db:
+            db.execute("UPDATE Meta SET value='1.7.28.13' WHERE key='GameVersion'")
+    stamp = path.stat().st_mtime_ns
+    os.utime(temporary, ns=(stamp, stamp))
+    temporary.replace(path)
+    for url in routes:
+        response = client.get(url)
+        assert response.status_code == 503 and response.cache_control.no_store, url
+    temporary.write_bytes(original)
+    temporary.replace(path)
+    assert all(client.get(url).status_code == 200 for url in routes)
+
+
+def test_warm_and_new_tiles_read_restored_pixels_after_same_digest_repair(site, tmp_path):
+    client, install, root = site
+    version = install()
+    digest = version.split("/")[-1]
+    path = root / "snapshots" / digest / "images" / f"{WORLD}.jpg"
+    path.write_bytes(jpeg("orange"))
+    route = f"{version}/tiles/{WORLD}/1/"
+    assert tile_color(client.get(route + "1/0.jpg")) == pytest.approx((255, 165, 0), abs=3)
+    [archive] = tmp_path.glob("*/Mappalachia.zip")
+    assert update.main(["--archive", str(archive), "--sha256", digest, "--tag", "2.1.1.0"]) == 0
+    assert tile_color(client.get(route + "1/0.jpg")) == pytest.approx((0, 0, 255), abs=3)
+    assert tile_color(client.get(route + "0/1.jpg")) == pytest.approx((0, 128, 0), abs=3)
+
+
+def test_compact_group_selects_untransportable_lock_and_label_after_restart(site):
+    client, install, root = site
+    common = "Long key " + "🧭" * 4000
+
+    def groups(db):
+        for instance, lock, label in ((201, "", common), (202, "", common + "!"),
+                                      (203, common, "Long lock"), (204, "A\x00B", "Long with NUL")):
+            placement(db, instance, lock=lock, label=label)
+        placement(db, 205, lock="", label=common, disabled=1)
+
+    version = install(prepare=groups, after_groups="""
+        UPDATE Position_PreGrouped SET rowid=-9223372036854775808 WHERE label='Long with NUL';
+        UPDATE Position_PreGrouped SET rowid=9223372036854775807 WHERE label='Long lock';
+    """)
+    rows = client.get(version + "/search?q=Long").json["items"]
+    assert len(rows) == 4
+    fresh = create_app(root).test_client()
+    expected = {("", common): 201, ("", common + "!"): 202, (common, "Long lock"): 203,
+                ("A\x00B", "Long with NUL"): 204}
+    for row in rows:
+        key = row["group"]
+        assert isinstance(key, str) and len(key) <= 20
+        args = {"space": WORLD, "base": STASH, "group": key}
+        reply = fresh.get(version + "/points", query_string=args)
+        assert reply.json == {"items": [{"id": expected[(row["lock"], row["label"])], "x": 1, "y": 2, "z": 3}],
+                              "more": False}
+        assert not fresh.get(version + "/points", query_string={**args, "space": INTERIOR}).json["items"]
+        assert not fresh.get(version + "/points", query_string={**args, "base": 100}).json["items"]
+        assert fresh.get(version + "/points", query_string={**args, "label": ""}).status_code == 400
+        assert fresh.get(version + "/points", query_string={**args, "group": "1" * 80}).status_code == 400
+        assert not fresh.get(version + "/points", query_string={**args, "offset": 1}).json["items"]
+    for token in ("9223372036854775808", "-9223372036854775809", "", "1.5"):
+        assert fresh.get(version + "/points", query_string={"base": STASH, "space": WORLD, "group": token}
+                         ).status_code == 400

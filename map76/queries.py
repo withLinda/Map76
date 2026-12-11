@@ -3,6 +3,9 @@
 import sqlite3
 
 
+EXACT_KEY_LIMIT = 1024
+
+
 def connect(path):
     db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
     db.row_factory = sqlite3.Row
@@ -37,8 +40,8 @@ def search(db, text, space, offset):
         params["pattern"] = "%" + "%".join(escaped) + "%"
         filters.append(r"""(e.displayName LIKE :pattern ESCAPE '\' OR e.editorID LIKE :pattern ESCAPE '\'
                             OR g.label LIKE :pattern ESCAPE '\')""")
-    return page(db, f"""
-        SELECT g.spaceFormID AS space, g.referenceFormID AS base, g.label, g.lockLevel AS lock,
+    result = page(db, f"""
+        SELECT g.rowid AS group_id, g.spaceFormID AS space, g.referenceFormID AS base, g.label, g.lockLevel AS lock,
                coalesce(nullif(e.displayName, ''), e.editorID) AS name, e.editorID AS editor,
                e.signature AS category, g.count
         FROM Position_PreGrouped AS g JOIN Entity AS e ON e.entityFormID = g.referenceFormID
@@ -46,6 +49,21 @@ def search(db, text, space, offset):
         ORDER BY g.count DESC, g.spaceFormID, g.referenceFormID, g.lockLevel, g.label
         LIMIT :limit OFFSET :offset
     """, params, 50, offset)
+    for item in result["items"]:
+        rowid = item.pop("group_id")
+        if any(value is not None and (len(value) > EXACT_KEY_LIMIT or "\x00" in value)
+               for value in (item["lock"], item["label"])):
+            # Row IDs are stable within one immutable database. Use a string so even
+            # signed 64-bit IDs outside JavaScript's safe-integer range round-trip.
+            item["group"] = str(rowid)
+    return result
+
+
+def group_keys(db, space, base, group):
+    return db.execute("""
+        SELECT lockLevel, label FROM Position_PreGrouped
+        WHERE rowid = ? AND spaceFormID = ? AND referenceFormID = ? AND initiallyDisabled = 0
+    """, (group, space, base)).fetchone()
 
 
 def points(db, space, base, lock, label, offset):
