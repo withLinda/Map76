@@ -77,4 +77,3 @@ def update_workspace(root):
 def select_snapshot(root, stage, snapshot_id):
     write_json(stage / "active.json", {"id": snapshot_id})
     os.replace(stage / "active.json", root / "active.json")
-    sync_dir(root)

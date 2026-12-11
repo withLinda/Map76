@@ -13,6 +13,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from http.client import HTTPException
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from PIL import Image
@@ -28,6 +29,8 @@ ASSET_NAME = "Mappalachia.zip"
 DB_MEMBER = "data/Mappalachia.db"
 WORLD_IMAGE = "img/wrld/Appalachia_menu.jpg"
 CHUNK = 1024 * 1024
+# Mappalachia's numeric 0.x releases use the PTS channel.
+STABLE_TAG = re.compile(r"v?[1-9][0-9]*(?:\.[0-9]+){1,3}")
 
 # Validate the columns the web service consumes. Upstream also ships tables
 # for containers, recipes and weighted spawns, which this map does not query.
@@ -53,7 +56,7 @@ def is_stable(release):
         raise ValueError("Invalid GitHub release metadata.")
     name = f"{release['tag_name']} {release.get('name') or ''}"
     return (release.get("draft") is False and release.get("prerelease") is False
-            and re.fullmatch(r"v?\d+(?:\.\d+){1,3}", release["tag_name"]) is not None
+            and STABLE_TAG.fullmatch(release["tag_name"]) is not None
             and not re.search(r"spotlight|public[\s_-]+test[\s_-]+server|(?<![a-z])pts(?![a-z])", name, re.I))
 
 
@@ -75,6 +78,13 @@ def latest_stable():
         page += 1
 
 
+def https_url(value):
+    if not isinstance(value, str):
+        return False
+    parts = urlsplit(value)
+    return parts.scheme == "https" and bool(parts.hostname)
+
+
 def release_asset(release):
     inventory = release.get("assets")
     if not isinstance(inventory, list):
@@ -87,7 +97,7 @@ def release_asset(release):
     if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
         raise ValueError(f"GitHub did not supply a SHA-256 digest for {ASSET_NAME}.")
     url, size = asset.get("browser_download_url"), asset.get("size")
-    if not isinstance(url, str) or not url.startswith("https://") or not isinstance(size, int) or size < 1:
+    if not https_url(url) or type(size) is not int or size < 1:
         raise ValueError("Invalid GitHub asset URL or size.")
     source = {"source": "github", "url": url, "releaseId": release["id"], "assetId": asset["id"]}
     return digest[7:].lower(), size, source
@@ -161,6 +171,33 @@ def check_lookup(db, outdoor, world_id):
         raise ValueError(f"Invalid placement lookup for base {group[1]} in space {group[0]}.")
 
 
+def check_group_counts(db):
+    # Scan Position sequentially once. Its shipped indexes do not cover all
+    # five keys. EXCEPT compares nullable labels and locks with SQL set semantics.
+    groups, placements, declared, missing = db.execute("""
+        WITH actual AS MATERIALIZED (
+            SELECT referenceFormID, lockLevel, label, spaceFormID, initiallyDisabled, count(*) AS n
+            FROM Position NOT INDEXED
+            GROUP BY referenceFormID, lockLevel, label, spaceFormID, initiallyDisabled
+        ), missing AS (
+            SELECT * FROM actual
+            EXCEPT
+            SELECT g.referenceFormID, g.lockLevel, g.label, g.spaceFormID, g.initiallyDisabled, g.count
+            FROM Position_PreGrouped AS g
+            JOIN Entity AS e ON e.entityFormID = g.referenceFormID
+            JOIN Space AS s ON s.spaceFormID = g.spaceFormID
+        )
+        SELECT count(*), sum(n), (SELECT count(*) FROM Position_PreGrouped),
+               EXISTS (SELECT 1 FROM missing)
+        FROM actual
+    """).fetchone()
+    # Every actual tuple must occur in the declared set. Equal cardinality
+    # then excludes extra or duplicate declared rows, even identical duplicates.
+    if missing or groups != declared or not groups:
+        raise ValueError("Grouped search keys or counts do not match placements and their parents.")
+    return groups, placements
+
+
 def validate_database(path):
     uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as db:
@@ -172,12 +209,7 @@ def validate_database(path):
         if not version or not isinstance(version[0], str) or not version[0].strip():
             raise ValueError("Database has no GameVersion.")
         spaces, world_id = read_spaces(db)
-        placements = db.execute("SELECT count(*) FROM Position").fetchone()[0]
-        groups, total, smallest = db.execute(
-            "SELECT count(*), sum(count), min(count) FROM Position_PreGrouped"
-        ).fetchone()
-        if not groups or smallest <= 0 or total != placements:
-            raise ValueError("Grouped search counts do not match placements.")
+        groups, placements = check_group_counts(db)
         check_lookup(db, True, world_id)
         check_lookup(db, False, world_id)
         counts = {"spaces": len(spaces), "placements": placements, "groups": groups}
@@ -232,24 +264,70 @@ def extract_images(archive, members, dest, spaces, world_id):
     return hashes
 
 
-def publish(archive_path, root, stage, snapshot_id, tag, size, provenance):
-    dest = stage / "snapshot"
-    dest.mkdir()
+def build_snapshot(archive_path, dest, snapshot_id, tag, size, provenance):
+    dest.mkdir(mode=0o700)
     with zipfile.ZipFile(archive_path) as archive:
         members = member_index(archive)
         db_hash = extract_member(archive, members, DB_MEMBER, dest / "map.db", required=True)
         version, spaces, world_id, counts = validate_database(dest / "map.db")
         hashes = extract_images(archive, members, dest / "images", spaces, world_id)
     counts["images"] = len(hashes)
-    write_json(dest / "manifest.json", {
+    manifest = {
         "id": snapshot_id, "release": tag, "gameVersion": version,
         "importedAt": datetime.now(timezone.utc).isoformat(),
         "archiveSha256": snapshot_id, "archiveBytes": size, "databaseSha256": db_hash,
         "worldSpaceId": world_id, "imageSha256": hashes, "provenance": provenance, "counts": counts,
-    })
+    }
+    validate_manifest(manifest, snapshot_id)
+    write_json(dest / "manifest.json", manifest)
     sync_dir(dest)
-    dest.rename(snapshot_dir(root, snapshot_id))
-    sync_dir(root / "snapshots")
+
+
+def validate_manifest(manifest, snapshot_id):
+    def required_text(key):
+        value = manifest.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Missing or invalid manifest field: {key}.")
+        return value
+
+    def positive_integer(value):
+        return type(value) is int and value > 0
+
+    if manifest.get("id") != snapshot_id or manifest.get("archiveSha256") != snapshot_id:
+        raise ValueError("Manifest ID does not match the archive digest.")
+    required_text("gameVersion")
+    if not STABLE_TAG.fullmatch(required_text("release")):
+        raise ValueError("Expected a stable release tag in the manifest.")
+    if datetime.fromisoformat(required_text("importedAt")).tzinfo is None:
+        raise ValueError("Manifest importedAt must include a time zone.")
+    if not DIGEST.fullmatch(required_text("databaseSha256")) or not positive_integer(manifest.get("archiveBytes")):
+        raise ValueError("Invalid manifest database checksum or archive size.")
+    counts = manifest.get("counts")
+    if not isinstance(counts, dict) or not all(
+        positive_integer(counts.get(k)) for k in ("images", "groups", "placements", "spaces")
+    ):
+        raise ValueError("Invalid manifest counts.")
+    world = manifest.get("worldSpaceId")
+    images = manifest.get("imageSha256")
+    if (type(world) is not int or not 0 <= world <= 0xFFFFFFFF
+            or not isinstance(images, dict) or str(world) not in images or len(images) != counts["images"]):
+        raise ValueError("Incomplete manifest image inventory.")
+    for space, checksum in images.items():
+        if (not re.fullmatch(r"0|[1-9][0-9]{0,9}", space) or int(space) > 0xFFFFFFFF
+                or not isinstance(checksum, str) or not DIGEST.fullmatch(checksum)):
+            raise ValueError("Invalid image ID or checksum in the manifest.")
+    source = manifest.get("provenance")
+    if isinstance(source, dict):
+        if source.get("source") == "local":
+            filename = source.get("file")
+            if isinstance(filename, str) and filename.strip() and Path(filename).name == filename:
+                return
+        if source.get("source") == "github":
+            url = source.get("url")
+            if (https_url(url)
+                    and all(positive_integer(source.get(k)) for k in ("assetId", "releaseId"))):
+                return
+    raise ValueError("Missing or invalid manifest provenance.")
 
 
 def verify_file(path, expected):
@@ -258,25 +336,56 @@ def verify_file(path, expected):
             raise ValueError(f"Snapshot checksum mismatch: {path.name}.")
 
 
+def image_ids(directory):
+    return {path.stem for path in directory.glob("*.jpg") if path.stem.isdecimal()}
+
+
 def verify_snapshot(root, snapshot_id):
     directory = snapshot_dir(root, snapshot_id)
+    if directory.is_symlink():
+        raise OSError(f"Refusing to use a linked snapshot directory: {directory}")
+    # Tighten directories published by versions that inherited the caller's umask.
+    directory.chmod(0o700)
+    if (directory / "images").is_symlink():
+        raise OSError(f"Refusing to use a linked image directory: {directory}")
     manifest = read_manifest(root, snapshot_id)
-    images = manifest["imageSha256"]
-    if (not isinstance(images, dict) or str(manifest["worldSpaceId"]) not in images
-            or manifest["counts"]["images"] != len(images)):
-        raise ValueError(f"Incomplete image inventory in {snapshot_id}.")
+    validate_manifest(manifest, snapshot_id)
     verify_file(directory / "map.db", manifest["databaseSha256"])
+    version, _, world, counts = validate_database(directory / "map.db")
+    if (version != manifest["gameVersion"] or world != manifest["worldSpaceId"]
+            or any(manifest["counts"][key] != count for key, count in counts.items())):
+        raise ValueError("Manifest does not match the installed database.")
+    images = manifest["imageSha256"]
+    if image_ids(directory / "images") != images.keys():
+        raise ValueError("Installed images do not match the manifest inventory.")
     for space_id, checksum in images.items():
-        if not re.fullmatch(r"[0-9]+", space_id):
-            raise ValueError(f"Invalid space ID in snapshot: {space_id}.")
         verify_file(directory / "images" / f"{space_id}.jpg", checksum)
     return manifest
+
+
+def install_snapshot(fresh, directory):
+    if not directory.exists():
+        fresh.rename(directory)
+        return
+    # Repair only from a fully verified build of the identical archive. Keep
+    # the directory reachable; open readers retain their inodes. A retry can
+    # finish interrupted replacements. The new manifest is published last.
+    images = directory / "images"
+    images.mkdir(exist_ok=True)
+    extra = image_ids(images) - image_ids(fresh / "images")
+    for image in (fresh / "images").iterdir():
+        os.replace(image, images / image.name)
+    for space_id in extra:
+        (images / f"{space_id}.jpg").unlink()
+    sync_dir(images)
+    os.replace(fresh / "map.db", directory / "map.db")
+    os.replace(fresh / "manifest.json", directory / "manifest.json")
+    sync_dir(directory)
 
 
 def run(options, root, stage):
     if options.rollback is not None:
         verify_snapshot(root, options.rollback)
-        select_snapshot(root, stage, options.rollback)
         return options.rollback
 
     if options.archive is None:
@@ -285,6 +394,8 @@ def run(options, root, stage):
         tag = release["tag_name"]
     else:
         snapshot_id, tag = options.sha256.lower(), options.tag
+        if not STABLE_TAG.fullmatch(tag):
+            raise ValueError("Expected a stable Mappalachia release tag, such as 2.1.1.0.")
         size = None
         source = {"source": "local", "file": options.archive.name}
 
@@ -300,21 +411,26 @@ def run(options, root, stage):
         if actual != snapshot_id:
             raise ValueError(f"Archive SHA-256 mismatch: expected {snapshot_id}, received {actual}.")
     if exists:
-        if verify_snapshot(root, snapshot_id)["archiveBytes"] != size:
-            raise ValueError("Archive size does not match the installed snapshot.")
-    else:
-        publish(archive_path, root, stage, snapshot_id, tag, size, source)
-    select_snapshot(root, stage, snapshot_id)
+        try:
+            if verify_snapshot(root, snapshot_id)["archiveBytes"] != size:
+                raise ValueError("Archive size does not match the installed snapshot.")
+            return snapshot_id
+        except (ValueError, FileNotFoundError, sqlite3.DatabaseError) as error:
+            if options.archive is None:
+                raise ValueError(f"{error} Repair with --archive PATH --sha256 {snapshot_id} --tag {tag}.") from error
+    fresh = stage / "snapshot"
+    build_snapshot(archive_path, fresh, snapshot_id, tag, size, source)
+    install_snapshot(fresh, snapshot_dir(root, snapshot_id))
     return snapshot_id
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--archive", type=Path, help="import a local release ZIP")
+    mode.add_argument("--archive", type=Path, help="import a local stable ZIP or repair its installed snapshot")
     mode.add_argument("--rollback", metavar="ID", help="select an installed snapshot by SHA-256")
-    parser.add_argument("--sha256", metavar="HEX", help="expected SHA-256 of the local ZIP")
-    parser.add_argument("--tag", help="upstream release tag for the local ZIP")
+    parser.add_argument("--sha256", metavar="HEX", help="trusted SHA-256 of the local stable ZIP (also used for repair)")
+    parser.add_argument("--tag", help="operator-supplied stable release tag for the local ZIP")
     options = parser.parse_args(argv)
     if options.archive is not None:
         if not DIGEST.fullmatch((options.sha256 or "").lower()) or not (options.tag or "").strip():
@@ -322,12 +438,23 @@ def main(argv=None):
     elif options.sha256 is not None or options.tag is not None:
         parser.error("--sha256 and --tag require --archive")
     root = data_root()
+    activated = None
     try:
         with update_workspace(root) as stage:
             snapshot_id = run(options, root, stage)
+            # A retry may reuse files renamed by a writer that failed its fsync.
+            directory = snapshot_dir(root, snapshot_id)
+            for path in (directory / "images", directory, directory.parent):
+                sync_dir(path)
+            select_snapshot(root, stage, snapshot_id)
+            activated = snapshot_id
+            sync_dir(root)
     except (OSError, ValueError, KeyError, sqlite3.Error, zipfile.BadZipFile, HTTPException,
             EOFError, RuntimeError) as error:
-        print(f"Map update failed: {error}", file=sys.stderr)
+        if activated is not None:
+            print(f"Activated snapshot {activated}, but finalization failed: {error}", file=sys.stderr)
+            return 3
+        print(f"Map update failed before activation: {error}", file=sys.stderr)
         return 1
     print(f"Active snapshot: {snapshot_id}")
     return 0

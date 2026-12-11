@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -114,7 +115,7 @@ def test_offline_digest_checked_even_when_claimed_id_already_exists(store, archi
     good = archive_factory()
     assert update.main(args(good)) == 0
     bad = archive_factory(members={"extra": b"changed"})
-    assert update.main(["--archive", str(bad), "--sha256", digest(good), "--tag", "other"]) != 0
+    assert update.main(["--archive", str(bad), "--sha256", digest(good), "--tag", "2.1.1.0"]) != 0
     assert active(store) == {"id": digest(good)}
     assert list((store / "snapshots").iterdir()) == [snapshot(store, good)]
 
@@ -302,3 +303,186 @@ def test_imports_are_serialized_from_discovery_through_activation(store, archive
         assert first.result() == second.result() == 0
     assert active(store) == {"id": digest(local)}
     assert (snapshot(store, remote) / "map.db").exists()
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE Position_PreGrouped SET lockLevel=NULL WHERE initiallyDisabled=1",
+    "UPDATE Position_PreGrouped SET label='different' WHERE initiallyDisabled=1",
+    "UPDATE Position_PreGrouped SET initiallyDisabled=0 WHERE initiallyDisabled=1",
+    """UPDATE Position_PreGrouped SET count=count+1 WHERE initiallyDisabled=1;
+       UPDATE Position_PreGrouped SET count=count-1 WHERE label='Test locker'""",
+    """INSERT INTO Position_PreGrouped SELECT * FROM Position_PreGrouped WHERE initiallyDisabled=1;
+       DELETE FROM Position_PreGrouped WHERE label='Test locker'""",
+    """UPDATE Position_PreGrouped SET count=1 WHERE label='Test locker';
+       INSERT INTO Position_PreGrouped SELECT * FROM Position_PreGrouped WHERE label='Test locker'""",
+    """UPDATE Position_PreGrouped SET referenceFormID=900 WHERE initiallyDisabled=1;
+       UPDATE Position SET referenceFormID=900 WHERE initiallyDisabled=1""",
+    """UPDATE Position_PreGrouped SET spaceFormID=900 WHERE initiallyDisabled=1;
+       UPDATE Position SET spaceFormID=900 WHERE initiallyDisabled=1""",
+])
+def test_rejects_wrong_group_keys_counts_and_parents(store, archive_factory, sql):
+    def add_second_placement(db):
+        db.execute("""INSERT INTO Position
+            (instanceFormID,spaceFormID,referenceFormID,x,y,z,lockLevel,label,initiallyDisabled,rotX,rotY,rotZ)
+            SELECT 103,spaceFormID,referenceFormID,x,y,z,lockLevel,label,0,0,0,0
+            FROM Position WHERE instanceFormID=101""")
+
+    good = archive_factory(prepare=add_second_placement)
+    assert update.main(args(good)) == 0
+    bad = archive_factory(prepare=add_second_placement, after_groups=sql)
+    assert update.main(args(bad)) == 1
+    assert active(store) == {"id": digest(good)}
+
+
+def test_snapshot_is_private_even_under_shared_root(store, archive_factory):
+    store.mkdir()
+    store.chmod(0o755)
+    archive = archive_factory()
+    run = subprocess.run([sys.executable, "-m", "map76.update", *args(archive)], umask=0)
+    assert run.returncode == 0
+    directory = snapshot(store, archive)
+    assert directory.stat().st_mode & 0o777 == 0o700
+    directory.chmod(0o755)  # Directory made by the original importer.
+    assert update.main(["--rollback", digest(archive)]) == 0
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("importedAt", None), ("importedAt", "yesterday"), ("importedAt", "2026-12-11"),
+    ("release", 2110), ("gameVersion", ["1.7"]), ("archiveBytes", -5),
+    ("counts", {"images": 1}), ("counts", {"images": 1, "spaces": True, "groups": 5, "placements": 5}),
+    ("provenance", None), ("provenance", {"source": "local", "file": ""}),
+    ("provenance", {"source": "github", "url": "https://github.com", "assetId": False, "releaseId": 1}),
+    ("provenance", {"source": "github", "url": "https://", "assetId": 2, "releaseId": 1}),
+    ("provenance", {"source": "unknown"}),
+])
+def test_rollback_refuses_malformed_manifest(store, archive_factory, field, value):
+    old = archive_factory()
+    current = archive_factory(members={"other": b""})
+    assert update.main(args(old)) == update.main(args(current)) == 0
+    path = snapshot(store, old) / "manifest.json"
+    manifest = json.loads(path.read_text())
+    if value is None:
+        del manifest[field]
+    else:
+        manifest[field] = value
+    path.write_text(json.dumps(manifest))
+    assert update.main(["--rollback", digest(old)]) == 1
+    assert active(store) == {"id": digest(current)}
+
+
+@pytest.mark.parametrize("tag", ["2.1.1.0-PTS", "spotlight", "0.2.2172.0", "2.1.1.0-rc1"])
+def test_offline_refuses_nonstable_release_tag(store, archive_factory, tag):
+    assert update.main(args(archive_factory(), tag)) == 1
+    assert not (store / "active.json").exists()
+
+
+def test_offline_repair_uses_verified_bytes_before_switching(store, archive_factory, monkeypatch):
+    damaged = archive_factory()
+    healthy = archive_factory(members={"other": b""})
+    assert update.main(args(damaged)) == update.main(args(healthy)) == 0
+    directory = snapshot(store, damaged)
+    (directory / "map.db").write_bytes(b"corrupt")
+    (directory / "manifest.json").write_text("{}")
+    bad_args = args(damaged)
+    bad_args[1] = str(healthy)
+    assert update.main(bad_args) == 1
+    assert (directory / "map.db").read_bytes() == b"corrupt"
+    assert active(store) == {"id": digest(healthy)}
+    replace = os.replace
+
+    def interrupted(src, dst):
+        if Path(dst) == directory / "map.db":
+            assert snapshots.active_manifest(store)["id"] == digest(healthy)
+            raise OSError("injected interruption during repair")
+        return replace(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", interrupted)
+        assert update.main(args(damaged)) == 1
+    assert active(store) == {"id": digest(healthy)}
+    assert (directory / "map.db").read_bytes() == b"corrupt"
+    assert update.main(args(damaged)) == 0
+    assert digest(directory / "map.db") == digest(damaged.parent / "Mappalachia.db")
+    assert update.main(["--rollback", digest(healthy)]) == 0
+
+
+def test_only_installed_snapshot_can_be_repaired_in_place(store, archive_factory):
+    archive = archive_factory()
+    assert update.main(args(archive)) == 0
+    image = snapshot(store, archive) / "images" / f"{WORLD}.jpg"
+    image.unlink()
+    assert update.main(args(archive)) == 0
+    assert image.read_bytes() == fixture_jpeg()
+    assert snapshots.active_manifest(store)["id"] == digest(archive)
+
+
+def test_repair_removes_unverified_interior_image(store, archive_factory):
+    archive = archive_factory()
+    assert update.main(args(archive)) == 0
+    image = snapshot(store, archive) / "images" / f"{INTERIOR}.jpg"
+    image.write_bytes(fixture_jpeg())
+    assert update.main(["--rollback", digest(archive)]) == 1
+    assert update.main(args(archive)) == 0
+    assert not image.exists()
+
+
+def test_rollback_checks_groups_in_older_snapshots_with_valid_file_hashes(store, archive_factory):
+    good = archive_factory()
+    legacy = archive_factory(after_groups="UPDATE Position_PreGrouped SET label='wrong' WHERE initiallyDisabled=1")
+    assert update.main(args(good)) == 0
+    destination = snapshot(store, legacy)
+    shutil.copytree(snapshot(store, good), destination)
+    db_path = legacy.parent / "Mappalachia.db"
+    shutil.copyfile(db_path, destination / "map.db")
+    path = destination / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest.update(id=digest(legacy), archiveSha256=digest(legacy),
+                    archiveBytes=legacy.stat().st_size, databaseSha256=digest(db_path))
+    path.write_text(json.dumps(manifest))
+    assert update.main(["--rollback", digest(legacy)]) == 1
+    assert active(store) == {"id": digest(good)}
+
+
+@pytest.mark.parametrize("fault", ["sync", "cleanup"])
+def test_post_activation_error_reports_new_selection(store, archive_factory, monkeypatch, capsys, fault):
+    old = archive_factory()
+    new = archive_factory(members={"other": b""})
+    assert update.main(args(old)) == 0
+    capsys.readouterr()
+    with monkeypatch.context() as m:
+        if fault == "sync":
+            sync = update.sync_dir
+            def broken_sync(path):
+                if path == store:
+                    raise OSError("injected durability error")
+                sync(path)
+            m.setattr(update, "sync_dir", broken_sync)
+        else:
+            def broken_cleanup(path):
+                raise OSError("injected cleanup error")
+            m.setattr(snapshots.shutil, "rmtree", broken_cleanup)
+        assert update.main(args(new)) == 3
+    assert active(store) == {"id": digest(new)}
+    assert digest(new) in capsys.readouterr().err
+    assert update.main(args(new)) == 0
+
+
+def test_retry_does_not_select_until_published_directory_is_synced(store, archive_factory, monkeypatch):
+    old = archive_factory()
+    new = archive_factory(members={"other": b""})
+    assert update.main(args(old)) == 0
+    sync = update.sync_dir
+
+    def broken_sync(path):
+        if path == store / "snapshots":
+            raise OSError("injected snapshot directory sync error")
+        sync(path)
+
+    with monkeypatch.context() as m:
+        m.setattr(update, "sync_dir", broken_sync)
+        assert update.main(args(new)) == 1
+        assert snapshot(store, new).is_dir()
+        assert update.main(args(new)) == 1
+        assert active(store) == {"id": digest(old)}
+    assert update.main(args(new)) == 0
