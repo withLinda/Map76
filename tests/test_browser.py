@@ -120,6 +120,76 @@ def test_first_run_has_operator_action_without_map(chrome, installed, active):
         page.close()
 
 
+@pytest.mark.parametrize("source", ["mouse", "touch"])
+def test_pinching_map_changes_map_scale_not_page_scale(chrome, installed, source):
+    # Chrome calls the desktop trackpad source "mouse" in its gesture protocol.
+    url, install = installed
+    install()
+    mobile = source == "touch"
+    page = chrome.new_page(has_touch=mobile, is_mobile=mobile,
+                           viewport={"width": 390 if mobile else 1280, "height": 800})
+    try:
+        page.goto(url)
+        page.locator(".leaflet-tile-loaded").first.wait_for()
+        box = page.locator("#map").bounding_box()
+        origin = {"x": round(box["x"] + box["width"] * .6),
+                  "y": round(box["y"] + box["height"] * .5)}
+        session = page.context.new_cdp_session(page)
+        level = page.locator("#zoom-level")
+        initial = float(level.inner_text().split()[-1])
+        for scale, expected in [(2, initial + 1), (.5, initial)]:
+            session.send("Input.synthesizePinchGesture", {
+                **origin, "scaleFactor": scale, "gestureSourceType": source, "relativeSpeed": 800
+            })
+            if mobile:
+                # Chrome's synthetic touch also includes travel to pass its pinch threshold.
+                page.wait_for_function("""z => Math.abs(Number(
+                    document.querySelector('#zoom-level').textContent.slice(5)) - z) <= 0.5""", arg=expected)
+            else:
+                pw.expect(level).to_have_text(f"Zoom {expected:g}")
+            assert page.evaluate("visualViewport.scale") == 1
+    finally:
+        page.close()
+
+
+def test_wheel_and_safari_pinch_are_scoped_to_map(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    try:
+        page.goto(url)
+        page.locator(".leaflet-tile-loaded").first.wait_for()
+        level = page.locator("#zoom-level")
+        initial = float(level.inner_text().split()[-1])
+        page.locator("#map").hover()
+        page.mouse.wheel(0, -120)
+        page.wait_for_function("z => Number(document.querySelector('#zoom-level').textContent.slice(5)) > z", arg=initial)
+        page.mouse.wheel(0, 120)
+        pw.expect(level).to_have_text(f"Zoom {initial:g}")
+
+        # Exercise WebKit's cumulative GestureEvent.scale contract without hardware.
+        def gesture(target, name, scale):
+            return target.evaluate("""(el, [name, scale]) => {
+                const r = el.getBoundingClientRect();
+                const event = new MouseEvent(name, {bubbles: true, cancelable: true,
+                    clientX: r.x + r.width / 2, clientY: r.y + r.height / 2});
+                Object.defineProperty(event, 'scale', {value: scale});
+                return el.dispatchEvent(event);
+            }""", [name, scale])
+
+        panel = page.locator("#panel-body")
+        assert gesture(panel, "gesturestart", 1)
+        canvas = page.locator("#map")
+        assert not gesture(canvas, "gesturestart", 1)
+        assert not gesture(canvas, "gesturechange", 2)
+        pw.expect(level).to_have_text(f"Zoom {initial + 1:g}")
+        assert not gesture(canvas, "gesturechange", 1)
+        assert not gesture(canvas, "gestureend", 1)
+        pw.expect(level).to_have_text(f"Zoom {initial:g}")
+    finally:
+        page.close()
+
+
 def test_paging_exact_groups_and_empty_space(chrome, installed):
     url, install = installed
     long_label = "Huge " + "q" * 1100

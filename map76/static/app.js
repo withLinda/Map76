@@ -422,11 +422,65 @@ function inspect(point, popup, center) {
     .setLatLng(position(point)).setContent(info.cloneNode(true)).openOn(map);
 }
 
+function enableTrackpadPinch() {
+  const surface = map.getContainer();
+  const active = {passive: false};
+  let wheelRemainder = 0, lastWheelTime = -Infinity, gestureStartZoom = null;
+
+  function zoomAround(event, target) {
+    const bounded = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), target));
+    const step = map.options.zoomSnap;
+    const zoom = Math.round(bounded / step) * step;
+    if (zoom !== map.getZoom()) {
+      map.setZoomAround(map.mouseEventToContainerPoint(event), zoom, {animate: false});
+    }
+    return bounded - zoom;
+  }
+
+  // Chromium sends a trackpad pinch as pixel wheel deltas with ctrlKey set.
+  // Keep small deltas across frames instead of treating them as mouse-wheel ticks.
+  surface.addEventListener("wheel", event => {
+    if (!event.ctrlKey || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL) return;
+    event.preventDefault();
+    event.stopImmediatePropagation(); // Leaflet handles only the ordinary wheel.
+    if (gestureStartZoom !== null) return;
+    if (event.timeStamp - lastWheelTime > 250) wheelRemainder = 0;
+    lastWheelTime = event.timeStamp;
+    const delta = -event.deltaY * Math.LOG2E / 100;
+    wheelRemainder = zoomAround(event, map.getZoom() + wheelRemainder + delta);
+  }, {capture: true, passive: false});
+
+  // Desktop Safari reports cumulative scale. On touchscreens Leaflet already
+  // tracks the two contacts, so leave those gestures to the touch handler.
+  let touching = false;
+  for (const type of ["touchstart", "touchend", "touchcancel"]) {
+    surface.addEventListener(type, event => { touching = event.touches.length > 0; },
+      {passive: true, capture: true});
+  }
+  surface.addEventListener("gesturestart", event => {
+    if (touching) return;
+    event.preventDefault();
+    gestureStartZoom = map.getZoom();
+  }, active);
+  surface.addEventListener("gesturechange", event => {
+    if (gestureStartZoom === null || touching) return;
+    event.preventDefault();
+    if (event.scale > 0 && Number.isFinite(event.scale)) {
+      zoomAround(event, gestureStartZoom + Math.log2(event.scale));
+    }
+  }, active);
+  surface.addEventListener("gestureend", event => {
+    if (gestureStartZoom !== null) event.preventDefault();
+    gestureStartZoom = null;
+  }, active);
+}
+
 function initializeMap() {
   map = L.map("map", {
     crs: L.CRS.Simple, minZoom: backgroundOptions.minZoom, maxZoom: 6, zoomSnap: .25, zoomDelta: 1,
     preferCanvas: true, renderer: L.canvas({tolerance: 6}), attributionControl: false
   });
+  enableTrackpadPinch();
   map.createPane("labelPane").style.zIndex = 350;
   map.getPane("labelPane").style.pointerEvents = "none";
   landmarks = L.layerGroup().addTo(map);
