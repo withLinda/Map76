@@ -9,8 +9,12 @@ const imageBounds = window.L?.latLngBounds([[-256, 0], [0, 256]]);
 const backgroundOptions = {bounds: imageBounds, noWrap: true, minZoom: -4, minNativeZoom: 0};
 const spaces = new Map();
 const requests = new Map();
+const pinColors = ["#ffd056", "#72dafa", "#ff907f", "#adeda1", "#d9afff", "#fff9e9"];
+const plotted = new Map(); // Space ID → results on that map.
+const pinBatch = 500;
+const combinedPageSize = 3000;
 let prefix, map, background, landmarks, pinLayer, world, space, context;
-let group = null, trip = null, pinPage = null, selectedPin = null;
+let picks = null, trip = null, pinPage = null, selectedPin = null;
 let searchPage, searchOffset = 0, queryTimer, previousResult;
 let resultScroll = 0, inOverview = false;
 
@@ -196,7 +200,7 @@ function updateDoor() {
     ? `${count(total)} direct outdoor ${total === 1 ? "entrance" : "entrances"}`
     : "No direct outdoor entrance is recorded for this space.";
   action.hidden = !total;
-  action.disabled = Boolean(group && !pinPage);
+  action.disabled = plotted.size > 0 && !pinPage;
   action.textContent = "Show entrance";
 }
 
@@ -222,7 +226,7 @@ function returnIndoors() {
   trip = null;
   selectedPin = null;
   showSpace(saved.indoor);
-  if (group) {
+  if (plotted.size) {
     showSelection();
     renderPinPage(false);
     if (saved.pin) inspect(saved.pin, false, false);
@@ -262,7 +266,8 @@ function showBrowse() {
 
 function closeSelection() {
   cancel("points");
-  group = trip = selectedPin = pinPage = null;
+  plotted.clear();
+  trip = selectedPin = pinPage = null;
   byId("pin-detail").replaceChildren();
   showBrowse();
   showSpace(browseSpace());
@@ -274,6 +279,41 @@ function browseSpace() {
   return area === "" ? world : spaces.get(Number(area));
 }
 
+function setPicking(active) {
+  picks = active ? new Map() : null;
+  byId("result-heading").hidden = active;
+  byId("selection-actions").hidden = !active;
+  updatePickCount();
+  if (searchPage) drawResults();
+  if (active) {
+    if (byId("panel-toggle").offsetHeight) byId("selection-actions").scrollIntoView({block: "start"});
+    byId("results-list").querySelector("input")?.focus({preventScroll: true});
+  } else {
+    const select = byId("select-multiple");
+    (select.hidden ? byId("query") : select).focus();
+  }
+}
+
+function updatePickCount() {
+  const show = byId("show-picks");
+  show.disabled = !picks?.size;
+  show.textContent = picks?.size ? `Show ${count(picks.size)} on map` : "Show on map";
+}
+
+function resultCheckbox(item) {
+  // A search can return the same base with different locks, labels or spaces.
+  const key = JSON.stringify([item.space, item.base, item.lock, item.label]);
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = picks.has(key);
+  box.onchange = () => {
+    if (box.checked) picks.set(key, item);
+    else picks.delete(key);
+    updatePickCount();
+  };
+  return box;
+}
+
 function renderResults(data, offset) {
   searchPage = data;
   searchOffset = offset;
@@ -282,32 +322,38 @@ function renderResults(data, offset) {
   status.textContent = data.items.length ? "" : byId("query").value.trim()
     ? "No placements match. Try another name or search all spaces."
     : "No placements are recorded in this search area.";
-  const list = byId("results-list");
-  list.replaceChildren();
-  for (const item of data.items) {
-    const row = element("button", "", "result");
-    const total = element("span", count(item.count), "result-count");
-    total.setAttribute("aria-label", `${count(item.count)} ${item.count === 1 ? "placement" : "placements"}`);
-    row.append(element("span", item.name, "result-title"), total,
-      element("span", spaces.get(item.space).caption, "result-place"));
-    const notes = groupNotes(item, true);
-    if (notes) row.append(element("span", notes, "result-extra"));
-    if (item.editor !== item.name) row.append(element("span", item.editor, "result-extra"));
-    row.onclick = () => {
-      previousResult = row;
-      resultScroll = byId("panel-body").scrollTop;
-      openGroup(item);
-    };
-    list.append(row);
-  }
+  byId("select-multiple").hidden = !data.items.length;
+  drawResults();
   byId("result-pager").hidden = !offset && !data.more;
   byId("results-prev").disabled = offset === 0;
   byId("results-next").disabled = !data.more;
 }
 
-function search(offset = 0, delay = 0) {
+function drawResults() {
+  const list = byId("results-list");
+  list.replaceChildren();
+  for (const item of searchPage.items) {
+    const row = element(picks ? "label" : "button", "", "result");
+    if (picks) row.append(resultCheckbox(item));
+    else row.onclick = () => openResults([item], row);
+    const copy = element("span", "", "result-copy");
+    const total = element("span", count(item.count), "result-count");
+    total.setAttribute("aria-label", `${count(item.count)} ${item.count === 1 ? "placement" : "placements"}`);
+    copy.append(element("span", item.name, "result-title"), total,
+      element("span", spaces.get(item.space).caption, "result-place"));
+    const notes = groupNotes(item, true);
+    if (notes) copy.append(element("span", notes, "result-extra"));
+    if (item.editor !== item.name) copy.append(element("span", item.editor, "result-extra"));
+    row.append(copy);
+    list.append(row);
+  }
+}
+
+function search({offset = 0, delay = 0, focusResults = false} = {}) {
   cancel("search");
   clearTimeout(queryTimer);
+  searchPage = null;
+  byId("select-multiple").hidden = true;
   byId("result-status").textContent = "Searching…";
   byId("result-range").textContent = "";
   byId("results-list").replaceChildren();
@@ -319,37 +365,82 @@ function search(offset = 0, delay = 0) {
     : json(`${prefix}/search/v2?${params}`, signal);
   queryTimer = setTimeout(() => latest("search", load, data => {
     renderResults(data, offset);
-    if (offset) byId("results-list").firstElementChild?.focus();
-  }, () => retryMessage(byId("result-status"), "Search could not load.", () => search(offset))), delay);
+    if (focusResults) byId("results-list").querySelector("button, input")?.focus();
+  }, () => retryMessage(byId("result-status"), "Search could not load.", () => search({offset, focusResults}))), delay);
 }
 
-function showSelection() {
+function resultNotes(group) {
+  return [group.editor !== group.name && group.editor, groupNotes(group, true)].filter(Boolean).join(" · ");
+}
+
+function drawLegend(groups, shown) {
+  const legend = byId("pin-legend");
+  legend.hidden = groups.length < 2;
+  legend.replaceChildren();
+  if (legend.hidden) return;
+  for (const group of groups) {
+    const row = document.createElement("li");
+    const dot = element("span", "", "pin-swatch");
+    dot.style.backgroundColor = group.color;
+    const title = element("span", group.name);
+    const notes = resultNotes(group);
+    if (notes) title.append(element("span", notes, "result-extra"));
+    const total = count(group.count);
+    const amount = shown ? `${count(shown.get(group))} of ${total}` : total;
+    row.append(dot, title, element("span", amount, "range"));
+    legend.append(row);
+  }
+}
+
+function showSelection(focusTitle = true) {
   byId("browse").hidden = true;
   byId("selection").hidden = false;
   byId("panel-body").scrollTop = 0;
-  byId("selection-kind").textContent = trip ? "OUTDOOR ENTRANCE" : "SELECTED OBJECT";
+  const groups = trip ? [] : plotted.get(space.id);
+  const single = groups.length === 1 ? groups[0] : null;
+  const switchArea = !trip && plotted.size > 1;
+  byId("area-switch").hidden = !switchArea;
+  byId("selection-kind").textContent = trip ? "OUTDOOR ENTRANCE" : single ? "SELECTED OBJECT" : "ON THIS MAP";
   const title = byId("object-name");
+  const name = trip ? "Entrance record" : single ? single.name : `${count(groups.length)} results`;
   title.replaceChildren();
-  for (const part of (trip ? "Entrance record" : group.name).split(/(?<=_)/)) {
+  for (const part of name.split(/(?<=_)/)) {
     title.append(part, document.createElement("wbr"));
   }
+  byId("group-space").hidden = switchArea;
   byId("group-space").textContent = trip ? `To ${trip.indoor.caption}` : space.caption;
-  byId("group-info").textContent = trip ? "" : [
-    group.category, `Base ${formId(group.base)}`, group.editor !== group.name && group.editor, groupNotes(group)
-  ].filter(Boolean).join(" · ");
-  byId("object-name").focus({preventScroll: true});
+  byId("group-info").textContent = single ? [
+    single.category, `Base ${formId(single.base)}`, single.editor !== single.name && single.editor, groupNotes(single)
+  ].filter(Boolean).join(" · ") : "";
+  byId("pin-legend").hidden = true;
+  if (focusTitle) title.focus({preventScroll: true});
 }
 
-function openGroup(item) {
-  group = item;
+function openResults(items, source) {
+  previousResult = source;
+  resultScroll = byId("panel-body").scrollTop;
+  const select = byId("selected-area");
+  select.replaceChildren();
+  for (const item of items) {
+    if (!plotted.has(item.space)) {
+      plotted.set(item.space, []);
+      select.add(new Option(spaces.get(item.space).caption, item.space));
+    }
+    const groups = plotted.get(item.space);
+    groups.push({...item, color: pinColors[groups.length % pinColors.length]});
+  }
+  openSelectedArea(true);
+}
+
+function openSelectedArea(focusTitle) {
   trip = selectedPin = pinPage = null;
-  showSpace(spaces.get(item.space));
-  showSelection();
+  showSpace(spaces.get(Number(byId("selected-area").value)));
+  showSelection(focusTitle);
   loadPins(0);
 }
 
-function fetchPins(offset, signal) {
-  if (pages) return pages.points(group, offset, signal);
+function fetchPins(group, offset, signal, blocks) {
+  if (pages) return pages.points(group, offset, signal, blocks);
   const params = new URLSearchParams({space: group.space, base: group.base, offset});
   if (typeof group.group === "string") {
     params.set("group", group.group);
@@ -361,55 +452,100 @@ function fetchPins(offset, signal) {
   return json(`${prefix}/points?${params}`, signal);
 }
 
-function loadPins(offset) {
+async function readPinPage(groups, total, index, signal) {
+  // Spread large selections across pages by slicing each result, so one common
+  // object can't fill the entire map before the next result gets a turn.
+  const single = groups.length === 1;
+  const pageCount = Math.ceil(total / (single ? pinBatch : combinedPageSize));
+  const blocks = new Map();
+  const shown = new Map();
+  const items = [];
+  for (const group of groups) {
+    const boundary = page => single ? Math.min(page * pinBatch, total) : Math.ceil(page * group.count / pageCount);
+    const start = boundary(index), end = boundary(index + 1);
+    shown.set(group, end - start);
+    for (let offset = start; offset < end; offset += pinBatch) {
+      const batch = await fetchPins(group, offset, signal, blocks);
+      const size = Math.min(pinBatch, end - offset);
+      if (batch.items.length < size) throw new Error("Incomplete pin data.");
+      for (const point of batch.items.slice(0, size)) items.push({...point, group});
+    }
+  }
+  return {items, total, index, pageCount, shown};
+}
+
+function loadPins(index) {
+  const groups = plotted.get(space.id);
+  const total = groups.reduce((sum, group) => sum + group.count, 0);
   selectedPin = pinPage = null;
   map.closePopup();
   pinLayer.clearLayers();
   updateDoor();
   byId("pin-detail").replaceChildren();
   byId("pin-status").textContent = "Loading pins…";
-  byId("pin-total").textContent = count(group.count);
+  byId("pin-total").textContent = count(total);
   byId("pin-pager").hidden = true;
+  drawLegend(groups);
   populatePinSelect([], "Loading…");
-  latest("points", signal => fetchPins(offset, signal), data => {
-    pinPage = {...data, offset};
+  latest("points", signal => readPinPage(groups, total, index, signal), data => {
+    pinPage = data;
     renderPinPage(true);
     updateDoor();
   }, () => {
     populatePinSelect([], "Pins unavailable");
-    retryMessage(byId("pin-status"), "Pins could not load.", () => loadPins(offset));
+    retryMessage(byId("pin-status"), "Pins could not load.", () => loadPins(index));
   });
 }
 
 function drawPins(points, doors) {
   pinLayer.clearLayers();
-  for (const point of points) {
+  const dense = !doors && points.length > pinBatch;
+  // Don't let the last selected result cover every other color in dense clusters.
+  const order = dense ? [...points].sort((a, b) => a.id - b.id) : points;
+  for (const point of order) {
     L.circleMarker(position(point), {
-      radius: doors ? 9 : 7, color: "#332c21", weight: 2.5,
-      fillColor: doors ? "#87f0cf" : "#ffd056", fillOpacity: 1, bubblingMouseEvents: false
+      radius: doors ? 9 : dense ? 3 : 7, color: "#332c21", weight: dense ? 1.5 : 2.5,
+      fillColor: doors ? "#87f0cf" : point.group.color, fillOpacity: 1, bubblingMouseEvents: false
     }).on("click", () => inspect(point, true, false)).addTo(pinLayer);
   }
 }
 
 function populatePinSelect(points, placeholder) {
   const select = byId("pin-select");
-  select.replaceChildren(new Option(placeholder, ""));
-  for (const p of points) select.add(new Option(`${formId(p.id)} · Z ${coordinate(p.z)}`, p.id));
+  const options = document.createDocumentFragment();
+  options.append(new Option(placeholder, ""));
+  const combined = !trip && plotted.get(space.id).length > 1;
+  let parent = options, previous;
+  for (const p of points) {
+    if (combined && p.group !== previous) {
+      previous = p.group;
+      parent = document.createElement("optgroup");
+      parent.label = [p.group.name, resultNotes(p.group)].filter(Boolean).join(" · ");
+      options.append(parent);
+    }
+    parent.append(new Option(`${formId(p.id)} · Z ${coordinate(p.z)}`, p.id));
+  }
+  select.replaceChildren(options);
   select.disabled = !points.length;
 }
 
 function renderPinPage(fit) {
-  const {items, more, offset} = pinPage;
+  const {items, total, index, pageCount} = pinPage;
+  drawLegend(plotted.get(space.id), pageCount > 1 ? pinPage.shown : null);
   drawPins(items, false);
   populatePinSelect(items, "Choose a pin by ID");
   byId("pin-detail").replaceChildren();
-  byId("pin-total").textContent = `${count(group.count)} total`;
-  byId("pin-status").textContent = items.length
-    ? `Showing ${count(offset + 1)}–${count(offset + items.length)} of ${count(group.count)} on the map.`
-    : "No enabled pins are recorded for this group.";
-  byId("pin-pager").hidden = !offset && !more;
-  byId("pins-prev").disabled = offset === 0;
-  byId("pins-next").disabled = !more;
+  byId("pin-total").textContent = `${count(total)} total`;
+  const status = byId("pin-status");
+  if (pageCount > 1) {
+    status.textContent = `Page ${count(index + 1)} of ${count(pageCount)} · ${count(items.length)} on the map.`;
+  } else {
+    const message = total === 1 ? "1 pin on the map." : `${count(total)} pins on the map.`;
+    status.replaceChildren(element("span", message, "sr-only"));
+  }
+  byId("pin-pager").hidden = pageCount <= 1;
+  byId("pins-prev").disabled = index === 0;
+  byId("pins-next").disabled = index + 1 === pageCount;
   if (fit && items.length) {
     map.invalidateSize();
     map.fitBounds(L.latLngBounds(items.map(position)), {padding: [28, 28], maxZoom: 4, animate: false});
@@ -424,6 +560,11 @@ function inspect(point, popup, center) {
   const info = element("div", "");
   info.append(element("strong", title));
   if (trip) info.append(element("p", `Entrance to ${trip.indoor.caption}`));
+  else if (plotted.get(space.id).length > 1) {
+    info.append(element("p", point.group.name));
+    const notes = resultNotes(point.group);
+    if (notes) info.append(element("p", notes, "metadata"));
+  }
   const values = element("dl", "", "detail-grid");
   for (const [name, value] of [["X", point.x], ["Y", point.y], ["Height (Z)", point.z]]) {
     values.append(element("dt", name), element("dd", coordinate(value)));
@@ -435,7 +576,9 @@ function inspect(point, popup, center) {
     map.setView(position(point), Math.max(map.getZoom(), 3), {animate: false});
   }
   map.closePopup();
-  if (popup || center) L.popup({maxWidth: 230, offset: [0, -6], autoPan: popup})
+  if (popup || center) L.popup({
+    maxWidth: 230, maxHeight: Math.max(80, map.getSize().y - 70), offset: [0, -6], autoPan: popup || !trip
+  })
     .setLatLng(position(point)).setContent(info.cloneNode(true)).openOn(map);
 }
 
@@ -559,17 +702,21 @@ byId("panel-toggle").onclick = () => {
   map?.invalidateSize();
 };
 byId("search-form").onsubmit = event => { event.preventDefault(); search(); };
-byId("query").oninput = () => search(0, 220);
+byId("query").oninput = () => search({delay: 220});
 for (const button of document.querySelectorAll(".examples button")) {
   button.onclick = () => { byId("query").value = button.textContent; search(); };
 }
 byId("area").onchange = () => { showSpace(browseSpace()); overview(); search(); };
 byId("overview").onclick = overview;
-byId("results-prev").onclick = () => search(Math.max(0, searchOffset - 50));
-byId("results-next").onclick = () => search(searchOffset + searchPage.items.length);
+byId("results-prev").onclick = () => search({offset: Math.max(0, searchOffset - 50), focusResults: true});
+byId("results-next").onclick = () => search({offset: searchOffset + searchPage.items.length, focusResults: true});
+byId("select-multiple").onclick = () => setPicking(true);
+byId("cancel-picks").onclick = () => setPicking(false);
+byId("show-picks").onclick = event => openResults(picks.values(), event.currentTarget);
+byId("selected-area").onchange = () => openSelectedArea(false);
 byId("back-results").onclick = closeSelection;
-byId("pins-prev").onclick = () => loadPins(Math.max(0, pinPage.offset - 500));
-byId("pins-next").onclick = () => loadPins(pinPage.offset + pinPage.items.length);
+byId("pins-prev").onclick = () => loadPins(pinPage.index - 1);
+byId("pins-next").onclick = () => loadPins(pinPage.index + 1);
 byId("pin-select").onchange = event => {
   if (event.target.value === "") return;
   const points = trip ? trip.doors : pinPage.items;

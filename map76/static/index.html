@@ -44,7 +44,14 @@
             </div>
           </form>
           <section aria-label="Search results" class="results">
-            <div class="section-line"><h3>Results</h3><span id="result-range" class="range"></span></div>
+            <div class="section-line" id="result-heading">
+              <h3>Results</h3><span id="result-range" class="range"></span>
+              <button id="select-multiple" hidden>Select multiple</button>
+            </div>
+            <div class="section-line" id="selection-actions" hidden>
+              <button id="cancel-picks">Cancel</button>
+              <button id="show-picks" disabled>Show on map</button>
+            </div>
             <p id="result-status" role="status">Opening the atlas…</p>
             <div id="results-list"></div>
             <nav id="result-pager" class="pager" aria-label="Result pages" hidden>
@@ -54,10 +61,15 @@
         </div>
         <section id="selection" hidden aria-label="Selected result">
           <button id="back-results" class="text-button">← Back to results</button>
+          <div id="area-switch" hidden>
+            <label for="selected-area">Selected area</label>
+            <select id="selected-area"></select>
+          </div>
           <div class="eyebrow" id="selection-kind"></div>
           <h2 id="object-name" tabindex="-1"></h2>
           <p id="group-space"></p>
           <p id="group-info" class="metadata"></p>
+          <ul id="pin-legend" aria-label="Results on this map" hidden></ul>
           <div id="pin-controls">
             <div class="section-line"><h3>Map pins</h3><span id="pin-total" class="range"></span></div>
             <p id="pin-status" role="status"></p>
@@ -92,7 +104,8 @@
   <dialog id="guide">
     <div class="eyebrow">FIELD GUIDE</div><h2>Reading the atlas</h2>
     <p>Search for an object in Appalachia or an interior. Each result shows the number of recorded, enabled placements in that space. This atlas does not track live spawns or container contents.</p>
-    <p>Choose a result, then tap a pin or select its ID from the list. Z is the recorded height in game units. Indoors, <strong>Show entrance</strong> takes you to a linked outdoor door.</p>
+    <p>Choose one result or tap <strong>Select multiple</strong>. Check the results you want, even across searches, then show them on the map. If you picked more than one area, use <strong>Selected area</strong> to switch maps.</p>
+    <p>Tap a pin or select its ID from the list. Z is the recorded height in game units. Indoors, <strong>Show entrance</strong> takes you to a linked outdoor door.</p>
     <p>Drag to pan. Spread two fingers to zoom in, or pinch them together to zoom out. On a trackpad or with a mouse wheel, keep the pointer over the map. You can also use the + and − buttons. With the map focused, the arrow keys pan and + or − zoom.</p>
     <p>Data: <a href="https://github.com/AHeroicLlama/Mappalachia">AHeroicLlama / Mappalachia</a><span id="guide-version"></span>. Map library: <a href="/static/vendor/leaflet/LICENSE">Leaflet 1.9.4</a>. An unofficial fan reference for Fallout 76.</p>
     <form method="dialog"><button>Close guide</button></form>

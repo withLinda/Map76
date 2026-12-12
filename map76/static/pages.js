@@ -62,15 +62,19 @@ window.map76Pages = (() => {
     });
   }
 
-  async function points({start, count, blockSize}, offset, signal) {
+  async function points({start, count, blockSize}, offset, signal, blocks) {
     const items = [];
     const end = start + Math.min(offset + 500, count);
     const stride = 28; // catalog.POINT: uint32 followed by three float64 values.
     for (let cursor = start + offset; cursor < end;) {
       const block = Math.floor(cursor / blockSize);
-      const response = await fetch(`${prefix}/pins/${block}.bin`, {signal});
-      if (!response.ok) throw new Error("Pin block unavailable.");
-      const view = new DataView(await response.arrayBuffer());
+      // Several groups or batches on this map page may share a single block.
+      if (!blocks.has(block)) {
+        const response = await fetch(`${prefix}/pins/${block}.bin`, {signal});
+        if (!response.ok) throw new Error("Pin block unavailable.");
+        blocks.set(block, new DataView(await response.arrayBuffer()));
+      }
+      const view = blocks.get(block);
       const limit = Math.min(end, (block + 1) * blockSize);
       for (; cursor < limit; cursor++) {
         const i = (cursor % blockSize) * stride;

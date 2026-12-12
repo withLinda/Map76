@@ -21,6 +21,7 @@ Find caps stashes, bobbleheads, and power armor across Appalachia and **210 inte
 ## More ways to use the map
 
 - **Compare locations.** Search by name, editor ID, or label. The number beside each result tells you how many spots to check in that area.
+- **Map several results.** Search for `firecracker`, tap **Select multiple**, and check both `LPI_FloraFirecracker` rows in Appalachia. Tap **Show 2 on map** to see both colors. **Back to results** keeps your choices across searches. If you pick results from different maps, use **Selected area** to switch between them.
 - **Explore a building.** Pick one under **Search area** and leave the search box empty to browse what’s inside. **Show entrance** appears only for buildings with a recorded outdoor entrance.
 - **Tell overlapping pins apart.** Use **Select a pin** to compare IDs and heights. **Height (Z)** tells you which object is higher, not which floor it’s on.
 - **Get your bearings.** Drag to pan, pinch or scroll to zoom, and tap **Overview** to see the whole map.

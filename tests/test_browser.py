@@ -222,7 +222,7 @@ def test_phone_results_visible_and_overview_fits_whole_map(chrome, installed):
     try:
         page.goto(url)
         page.get_by_role("searchbox").fill("caps stash")
-        first = page.get_by_role("region", name="Search results").get_by_role("button").first
+        first = page.locator(".result").first
         pw.expect(first).to_contain_text("CapsStash")
         pw.expect(first).to_be_in_viewport(ratio=1)
         page.get_by_role("button", name="Hide panel").tap()
@@ -264,6 +264,132 @@ def test_delayed_points_cannot_replace_another_space(chrome, installed):
         page.wait_for_load_state("networkidle")
         pw.expect(detail).to_contain_text("00007EC7")
         pw.expect(page.get_by_role("heading", name="Appalachia", exact=True)).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_selection_across_searches_keeps_maps_and_exact_groups_separate(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page()
+    page.set_default_timeout(5000)
+    try:
+        page.goto(url)
+        query = page.get_by_role("searchbox")
+        query.fill("Test locker")
+        pw.expect(page.locator(".result")).to_have_count(1)
+        page.get_by_role("button", name="Select multiple").click()
+        page.get_by_role("checkbox").press("Space")
+        query.fill("caps stash")
+        boxes = page.get_by_role("checkbox")
+        pw.expect(boxes).to_have_count(3)
+        pw.expect(page.get_by_role("checkbox", name=re.compile("Test locker"))).to_be_checked()
+        for box in boxes.all():
+            if not box.is_checked():
+                box.check()
+        page.get_by_role("button", name="Show 3 on map").click()
+        pins = page.get_by_label("Select a pin")
+        pw.expect(pins.locator("option")).to_have_count(3)
+        area = page.get_by_label("Selected area", exact=True)
+        pw.expect(area).to_have_value(str(INTERIOR))
+        pins.select_option("101")
+        detail = page.get_by_role("region", name="Pin details")
+        pw.expect(detail).to_contain_text("Test locker")
+        page.get_by_role("button", name="Show entrance").click()
+        pw.expect(area).to_be_hidden()
+        pw.expect(detail).to_contain_text("00012E11")
+        page.get_by_role("button", name="Return indoors").click()
+        pw.expect(detail).to_contain_text("Test locker")
+        pw.expect(pins).to_have_value("101")
+        pins.select_option(str(0x133B1))
+        pw.expect(detail).not_to_contain_text("Test locker")
+        area.select_option(str(WORLD))
+        pw.expect(page.locator("#map-title")).to_have_text("Appalachia")
+        pw.expect(pins.locator("option")).to_have_count(2)
+        pw.expect(detail).to_contain_text("00007EC7")
+        page.get_by_role("button", name="Back to results").click()
+        pw.expect(query).to_have_value("caps stash")
+        pw.expect(page.get_by_role("checkbox", checked=True)).to_have_count(3)
+    finally:
+        page.close()
+
+
+def test_combined_pin_pages_include_both_groups_and_retry_together(chrome, installed):
+    url, install = installed
+
+    def prepare(db):
+        db.executemany("""INSERT INTO Position
+            (spaceFormID,referenceFormID,instanceFormID,lockLevel,label,x,y,z,rotX,rotY,rotZ,initiallyDisabled)
+            VALUES (?,?,?,NULL,?,1,2,3,0,0,0,0)""", (
+                (WORLD, STASH, i, "Batch A" if i < 6000 else "Batch B") for i in range(1000, 8500)))
+        db.execute("UPDATE Position SET label='Batch C' WHERE instanceFormID=8499")
+
+    install(prepare=prepare)
+    page = chrome.new_page()
+    page.set_default_timeout(5000)
+    page.route("**/points?*label=Batch+B*", lambda route: route.abort(), times=1)
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("Batch")
+        pw.expect(page.locator(".result")).to_have_count(3)
+        page.get_by_role("button", name="Select multiple").click()
+        for box in page.get_by_role("checkbox").all():
+            box.check()
+        page.get_by_role("button", name="Show 3 on map").click()
+        pw.expect(page.get_by_label("Select a pin")).to_be_disabled()
+        page.get_by_role("button", name="Try again").click()
+        choices = page.locator("#pin-select option[value]:not([value=''])")
+        seen = []
+        while True:
+            pw.expect(choices.first).to_be_attached()
+            values = choices.evaluate_all("options => options.map(o => Number(o.value))")
+            assert min(values) < 6000 <= max(values)
+            small = page.get_by_role("listitem").filter(has_text="Batch C")
+            pw.expect(small).to_contain_text("1 of 1" if 8499 in values else "0 of 1")
+            seen.extend(values)
+            assert len(seen) <= 7500
+            next_page = page.get_by_role("button", name="Next pins")
+            if next_page.is_disabled():
+                break
+            next_page.click()
+        assert sorted(seen) == list(range(1000, 8500))
+        page.get_by_role("button", name="Previous pins").click()
+        pw.expect(choices.first).to_be_attached()
+        pw.expect(page.get_by_role("button", name="Next pins")).to_be_enabled()
+    finally:
+        page.close()
+
+
+def test_keyboard_picks_survive_result_paging_in_both_directions(chrome, installed):
+    url, install = installed
+
+    def prepare(db):
+        db.executemany("""INSERT INTO Position
+            (spaceFormID,referenceFormID,instanceFormID,lockLevel,label,x,y,z,rotX,rotY,rotZ,initiallyDisabled)
+            VALUES (?,?,?,'',?,1,2,3,0,0,0,0)""", (
+                (WORLD, STASH, 1000 + i, f"Office {i:02}") for i in range(51)))
+
+    install(prepare=prepare)
+    page = chrome.new_page()
+    try:
+        page.goto(url)
+        page.get_by_role("searchbox").fill("Office")
+        page.get_by_role("button", name="Select multiple").press("Enter")
+        first = page.get_by_role("checkbox", name=re.compile("Office 00"))
+        last = page.get_by_role("checkbox", name=re.compile("Office 50"))
+        pw.expect(first).to_be_focused()
+        first.press("Space")
+        page.get_by_role("button", name="Next results").press("Enter")
+        pw.expect(last).to_be_focused()
+        last.press("Space")
+        page.get_by_role("button", name="Previous results").press("Enter")
+        pw.expect(first).to_be_checked()
+        pw.expect(first).to_be_focused()
+        page.get_by_role("button", name="Show 2 on map").press("Enter")
+        pins = page.get_by_label("Select a pin")
+        pw.expect(pins.locator("option")).to_have_count(3)
+        assert pins.locator("option").evaluate_all("opts => opts.map(o => o.value)") == ["", "1000", "1050"]
+        pw.expect(page.locator("#pin-status")).to_contain_text("2 pins")
     finally:
         page.close()
 
