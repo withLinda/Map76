@@ -4,7 +4,62 @@ Search for a Fallout 76 object and see where Mappalachia recorded it, outdoors o
 
 **Try it:** Search **caps stash** with **All spaces** selected. Choose `LPI_Loot_CapsStash_Tin` in **Vault-Tec Ag Research Center**. Tap a pin or use **Select a pin** to read its placement ID and height. **Show entrance** opens the linked door on the outdoor map. **Return indoors** restores the indoor view. On a phone, **Hide panel** gives the map more room without losing the search.
 
-## Start on macOS
+## Build for Cloudflare Pages Free
+
+The public version runs entirely from static files. Python prepares the data on your computer. The player's browser searches a compressed index and loads only the map tiles and pin blocks it needs. Your computer can be off after upload. [Cloudflare does not charge for static requests](https://developers.cloudflare.com/pages/functions/pricing/). The site uses no Pages Functions, online database or storage subscription.
+
+### Preview locally
+
+On macOS or Linux, use Python **3.11 or newer** with SQLite **3.37 or newer**. Run these commands from the project root:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+export MAP76_DATA="$PWD/data"
+```
+
+If you already have a verified local snapshot, skip the next command. Otherwise, download and check the current stable Mappalachia release:
+
+```sh
+.venv/bin/python -m map76.update
+```
+
+Build the site and serve **only** the generated folder:
+
+```sh
+.venv/bin/python -m map76.export
+.venv/bin/python -m http.server 8080 --bind 127.0.0.1 --directory dist
+```
+
+Wait for **Static map ready in dist/**. Open **http://127.0.0.1:8080/** and try the lookup above. Stop the preview with `Ctrl-C`. Opening `index.html` directly from Finder cannot load the search worker. Use a current browser with `DecompressionStream` support.
+
+`dist/` is generated and ignored by Git. Keep personal files out of it: each successful export replaces the whole folder. The export reports file count, total bytes, largest file and compressed search size. It checks the [Pages Free limits](https://developers.cloudflare.com/pages/platform/limits/) of **20,000 files** and **25 MiB per file** before replacing the previous build. On a failed check, fix the error before publishing. Leave space for the private snapshots, SQLite temporary files, the last build and its replacement.
+
+To test the actual export with Chrome and Playwright installed, run `MAP76_TEST_SITE=dist .venv/bin/python -m pytest -q`. The test starts a private file server and compares the exported site to your active SQLite snapshot.
+
+### Publish at map76.withlinda.dev
+
+First check [data and artwork permissions](#checks-and-credits). An upload makes the generated records and tiles publicly downloadable, even before connecting your own domain. Keep the original database, archives and `data/` private.
+
+1. Use the **Free** plan and [Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) with Wrangler and a current Node.js LTS. The dashboard's drag-and-drop upload only accepts 1,000 files. Run the following once, replacing `map76` with an available project name if necessary:
+
+   ```sh
+   npx wrangler login
+   npx wrangler pages project create map76 --production-branch=main
+   ```
+
+2. To publish a checked build, run `npx wrangler pages deploy dist --project-name=map76 --branch=main`. Use the project name from step 1. Check the assigned `*.pages.dev` address and test a search, an indoor map and **Show entrance**.
+3. In **Workers & Pages**, open the Pages project, then **Custom domains**. Add `map76.withlinda.dev` [before adding the DNS record](https://developers.cloudflare.com/pages/configuration/custom-domains/).
+4. In Namecheap, open **Domain List → withlinda.dev → Manage → Advanced DNS → Host Records → Add New Record**. Choose **CNAME Record**, host `map76`, value the assigned production hostname (for example `map76.pages.dev`, without `https://`), TTL **Automatic**. Save. Leave nameservers, the root site and mail records as they are.
+5. Once Pages shows the domain as active, verify `https://map76.withlinda.dev/` and `/status.json` over HTTPS.
+
+### Refresh or roll back
+
+Run `.venv/bin/python -m map76.update`, then `.venv/bin/python -m map76.export` with the same data and output directories. Test locally and repeat the upload in step 2. An import alone does not update the public site.
+
+The export keeps the previous local build's map version available for open tabs. Keep both source snapshots in `data/`. Tabs older than that can reload to switch versions. To restore a live site quickly, select **Rollback to this deployment** on a previous [Pages production deployment](https://developers.cloudflare.com/pages/configuration/rollbacks/). To restore the local snapshot too, see [rollback commands](#updates-scheduling-and-rollback).
+
+## Optional: start the Flask version on macOS
 
 Use Python **3.11 or newer** with SQLite **3.37 or newer**. The commands below use Python 3.12. If needed, install it with `brew install python@3.12`.
 
@@ -28,9 +83,9 @@ MAP76_DATA="$PWD/data" .venv/bin/python -m map76.update
 
 Wait for `Active snapshot: …`, then reload the page. `curl -fsS http://127.0.0.1:8000/api/status` shows the selected archive ID, Mappalachia release and game version.
 
-## Linux host
+## Optional: Linux host for Flask
 
-Use an always-on Linux machine with a persistent local POSIX filesystem that supports locks, atomic rename and directory sync. Static hosting alone cannot run the Python API. Allow space for the retained snapshots **plus** the staged release ZIP, its extracted snapshot and SQLite temporary files. For scale, release `2.1.1.0` had a 719,094,046-byte ZIP and uses roughly 1 GiB after import. Snapshots are not pruned automatically.
+For the Python API, use an always-on Linux machine with a persistent local POSIX filesystem that supports locks, atomic rename and directory sync. Allow space for the retained snapshots **plus** the staged release ZIP, its extracted snapshot and SQLite temporary files. For scale, release `2.1.1.0` had a 719,094,046-byte ZIP and uses roughly 1 GiB after import. Snapshots are not pruned automatically.
 
 The following example uses Debian 12, with the checkout at `/srv/map76`. Run the service and updater as the **same unprivileged account**. The commands assume that account can write `.venv` in the checkout; `sudo` is only for host setup.
 
