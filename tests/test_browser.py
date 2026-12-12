@@ -1,4 +1,4 @@
-"""Browser checks at the public entry point. See README for the Chrome setup."""
+"""Browser checks at the public entry point. See docs/maintenance.md for the Chrome setup."""
 
 import re
 import threading
