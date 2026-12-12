@@ -26,11 +26,16 @@ def write_json(path, value):
 
 
 def write_site(stage):
-    for name in PUBLIC_ASSETS - {"index.html"}:
+    for name in (PUBLIC_ASSETS - {"index.html"}) | {"pages.js", "search-worker.js"}:
         target = stage / "static" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(STATIC / name, target)
-    shutil.copyfile(STATIC / "index.html", stage / "index.html")
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    entry = '<script defer src="/static/app.js"></script>'
+    if index.count(entry) != 1:
+        raise ValueError("Cannot locate the map script in index.html.")
+    scripts = '<script id="static-source" defer src="/static/pages.js"></script>\n  ' + entry
+    (stage / "index.html").write_text(index.replace(entry, scripts), encoding="utf-8")
     (stage / "404.html").write_text(
         '<!doctype html><html lang="en"><title>Not found</title><h1>Page not found</h1>'
         '<a href="/">Open Map 76</a></html>', encoding="utf-8")

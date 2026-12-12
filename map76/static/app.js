@@ -1,6 +1,7 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
+const pages = window.map76Pages;
 const count = (n) => n.toLocaleString("en-US");
 const formId = (n) => n.toString(16).toUpperCase().padStart(8, "0");
 const coordinate = (n) => n.toFixed(2);
@@ -33,15 +34,18 @@ function cancel(key) {
 }
 
 // Only the current search, context or placement request may change its view.
-async function latest(key, path, success, failure) {
+async function latest(key, load, success, failure) {
   cancel(key);
   const request = new AbortController();
   requests.set(key, request);
   try {
-    const data = await json(prefix + path, request.signal);
+    const data = await load(request.signal);
     if (!request.signal.aborted) success(data);
   } catch (error) {
-    if (!request.signal.aborted) failure(error);
+    if (!request.signal.aborted) {
+      failure(error);
+      pages?.checkVersion();
+    }
   } finally {
     if (requests.get(key) === request) requests.delete(key);
   }
@@ -116,7 +120,8 @@ function loadContext() {
   context = null;
   const error = byId("context-error");
   updateDoor();
-  latest("context", `/context/${space.id}`, data => {
+  const path = `${prefix}/context/${space.id}${pages ? ".json" : ""}`;
+  latest("context", signal => json(path, signal), data => {
     context = data;
     error.hidden = true;
     // Keep two well-known reference points readable in crowded overview views.
@@ -149,12 +154,16 @@ function showSpace(next) {
   if (space.image) {
     byId("surface").removeAttribute("title");
     const layer = L.tileLayer(`${prefix}/tiles/${space.id}/{z}/{x}/{y}.jpg`, {
-      ...backgroundOptions, maxZoom: 6, maxNativeZoom: 4
+      ...backgroundOptions, maxZoom: 6, maxNativeZoom: 4,
+      ...(pages && !space.world ? {tileSize: 1024, minNativeZoom: 2} : {})
     });
     background = layer;
     layer.on("loading load", updateArtStatus);
     layer.on("tileerror", () => {
-      if (background === layer) drawGrid("Map image could not load");
+      if (background === layer) {
+        drawGrid("Map image could not load");
+        pages?.checkVersion();
+      }
     });
     layer.addTo(map);
     updateArtStatus();
@@ -305,7 +314,10 @@ function search(offset = 0, delay = 0) {
   byId("result-pager").hidden = true;
   const params = new URLSearchParams({q: byId("query").value.trim(), offset});
   if (byId("area").value) params.set("space", byId("area").value);
-  queryTimer = setTimeout(() => latest("search", `/search/v2?${params}`, data => {
+  const load = signal => pages
+    ? pages.search(params.get("q"), params.get("space"), offset, signal)
+    : json(`${prefix}/search/v2?${params}`, signal);
+  queryTimer = setTimeout(() => latest("search", load, data => {
     renderResults(data, offset);
     if (offset) byId("results-list").firstElementChild?.focus();
   }, () => retryMessage(byId("result-status"), "Search could not load.", () => search(offset))), delay);
@@ -336,6 +348,19 @@ function openGroup(item) {
   loadPins(0);
 }
 
+function fetchPins(offset, signal) {
+  if (pages) return pages.points(group, offset, signal);
+  const params = new URLSearchParams({space: group.space, base: group.base, offset});
+  if (typeof group.group === "string") {
+    params.set("group", group.group);
+  } else {
+    for (const key of ["lock", "label"]) {
+      if (group[key] !== null) params.set(key, group[key]);
+    }
+  }
+  return json(`${prefix}/points?${params}`, signal);
+}
+
 function loadPins(offset) {
   selectedPin = pinPage = null;
   map.closePopup();
@@ -346,15 +371,7 @@ function loadPins(offset) {
   byId("pin-total").textContent = count(group.count);
   byId("pin-pager").hidden = true;
   populatePinSelect([], "Loading…");
-  const params = new URLSearchParams({space: group.space, base: group.base, offset});
-  if (typeof group.group === "string") {
-    params.set("group", group.group);
-  } else {
-    for (const key of ["lock", "label"]) {
-      if (group[key] !== null) params.set(key, group[key]);
-    }
-  }
-  latest("points", `/points?${params}`, data => {
+  latest("points", signal => fetchPins(offset, signal), data => {
     pinPage = {...data, offset};
     renderPinPage(true);
     updateDoor();
@@ -497,11 +514,12 @@ function initializeMap() {
 
 async function start() {
   try {
-    const status = await json("/api/status");
+    if (byId("static-source") && !pages) throw new Error("The map reader could not load.");
+    const status = pages ? await pages.status() : await json("/api/status");
     if (!status.ready) throw new Error("No ready map. An operator can run python -m map76.update.");
     if (!window.L) throw new Error("The map library could not load.");
-    prefix = `/api/${status.id}`;
-    const rows = await json(prefix + "/spaces");
+    prefix = pages ? pages.prefix : `/api/${status.id}`;
+    const rows = await json(prefix + (pages ? "/spaces.json" : "/spaces"));
     world = rows.find(s => s.world && s.editor.toLowerCase() === "appalachia");
     if (!world) throw new Error("No world map found. An operator can run python -m map76.update.");
     const names = new Set();

@@ -29,14 +29,6 @@ def serve(root):
         server.server_close()
 
 
-@pytest.fixture(scope="module")
-def chrome():
-    with pw.sync_playwright() as driver:
-        browser = driver.chromium.launch(channel="chrome")
-        yield browser
-        browser.close()
-
-
 @pytest.fixture
 def installed(install_snapshot):
     with serve(data_root()) as url:

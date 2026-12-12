@@ -2,9 +2,12 @@ import hashlib
 import io
 import sqlite3
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import mkdtemp
+from threading import Thread
 
 import pytest
 from PIL import Image
@@ -118,3 +121,28 @@ def install_snapshot(tmp_path, archive_factory, monkeypatch):
         return digest
 
     return install
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as driver:
+        browser = driver.chromium.launch(channel="chrome")
+        yield browser
+        browser.close()
+
+
+@contextmanager
+def static_server(directory):
+    class Handler(SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(directory))) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
