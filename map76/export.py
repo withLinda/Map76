@@ -18,7 +18,11 @@ from map76.update import verify_snapshot
 
 
 FORMAT = "v1"
-STATIC = Path(__file__).parent / "static"
+STATIC = Path(__file__).resolve().parent / "static"
+
+
+class ExportCleanupError(OSError):
+    """The new site is already installed, but removing temporary files failed."""
 
 
 def write_json(path, value):
@@ -26,10 +30,15 @@ def write_json(path, value):
 
 
 def write_site(stage):
-    for name in (PUBLIC_ASSETS - {"index.html"}) | {"pages.js", "search-worker.js"}:
+    for name in PUBLIC_ASSETS | {"pages.js", "search-worker.js"}:
+        source = STATIC / name
+        if source.resolve() != source or not source.is_file() or not source.stat().st_size:
+            raise ValueError(f"Missing, empty or linked static asset: {name}")
+        if name == "index.html":
+            continue
         target = stage / "static" / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(STATIC / name, target)
+        shutil.copyfile(source, target)
     index = (STATIC / "index.html").read_text(encoding="utf-8")
     entry = '<script defer src="/static/app.js"></script>'
     if index.count(entry) != 1:
@@ -83,14 +92,23 @@ def check_limits(files, largest):
         raise ValueError(f"Above Pages Free limits: {files:,} files, largest {largest:,} bytes.")
 
 
+def contains(parent, path):
+    # Path.resolve() preserves case aliases on macOS. Compare existing directories by identity.
+    return path.is_relative_to(parent) or (parent.exists() and any(
+        candidate.exists() and parent.samefile(candidate) for candidate in (path, *path.parents)
+    ))
+
+
 def build(root: Path, output: Path) -> dict:
     root = root.resolve()
-    if root.is_relative_to(output.resolve()) or output.resolve().is_relative_to(root):
+    public = output.resolve()
+    if contains(public, root) or contains(root, public):
         raise ValueError("Keep the public output separate from the private data directory.")
-    with update_workspace(root):
-        active = active_snapshot_id(root)
-        previous = previous_version(output, active)
-        with TemporaryDirectory(prefix=".map76-export-", dir=output.parent) as temporary:
+    installed = False
+    try:
+        with update_workspace(root), TemporaryDirectory(prefix=".map76-export-", dir=output.parent) as temporary:
+            active = active_snapshot_id(root)
+            previous = previous_version(output, active)
             stage = Path(temporary)
             write_site(stage)
             maps = stage / "maps" / FORMAT
@@ -108,12 +126,20 @@ def build(root: Path, output: Path) -> dict:
                 exchange_directories(stage, output)
             else:
                 stage.rename(output)
+            installed = True
             return report
+    except OSError as error:
+        if installed:
+            raise ExportCleanupError(f"New site installed in {output}, but cleanup failed: {error}") from error
+        raise
 
 
 def main():
     try:
         build(data_root(), Path("dist"))
+    except ExportCleanupError as error:
+        print(error, file=sys.stderr)
+        return 3
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         print(f"Export failed: {error}", file=sys.stderr)
         return 1

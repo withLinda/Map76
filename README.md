@@ -35,6 +35,8 @@ Wait for **Static map ready in dist/**. Open **http://127.0.0.1:8080/** and try 
 
 `dist/` is generated and ignored by Git. Keep personal files out of it: each successful export replaces the whole folder. The export reports file count, total bytes, largest file and compressed search size. It checks the [Pages Free limits](https://developers.cloudflare.com/pages/platform/limits/) of **20,000 files** and **25 MiB per file** before replacing the previous build. On a failed check, fix the error before publishing. Leave space for the private snapshots, SQLite temporary files, the last build and its replacement.
 
+If the exporter reports **New site installed** with exit code `3`, the new `dist/` is in place but cleanup failed. Check the reported path and available disk space before the next build.
+
 To test the actual export with Chrome and Playwright installed, run `MAP76_TEST_SITE=dist .venv/bin/python -m pytest -q`. The test starts a private file server and compares the exported site to your active SQLite snapshot.
 
 ### Publish at map76.withlinda.dev

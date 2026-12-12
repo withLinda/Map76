@@ -52,10 +52,16 @@ def test_static_lookup(chrome, site, width):
         page.locator("#door-action").click()
         pw.expect(page.locator("#pin-detail")).to_contain_text("000133B1")
         page.locator("#overview").click()
+        pw.expect(page.locator(".leaflet-popup")).to_have_count(0)
         preview = page.locator(f'img[src$="/tiles/{INTERIOR}/2/0/0.jpg"]')
         pw.expect(preview).to_be_visible()
         panel = page.locator("#map").bounding_box()
         assert preview.bounding_box()["width"] <= min(panel["width"], panel["height"]) + 1
+        box = preview.bounding_box()
+        page.touchscreen.tap(box["x"] + box["width"] * 1460.97 / 4096,
+                             box["y"] + box["height"] * 404.16 / 4096)
+        pw.expect(page.locator(".leaflet-popup")).to_contain_text("000133B1")
+        page.locator(".leaflet-popup-close-button").click()
         zoom = page.locator("#zoom-level").inner_text()
         page.context.new_cdp_session(page).send("Input.synthesizePinchGesture", {
             "x": round(panel["x"] + panel["width"] / 2), "y": round(panel["y"] + panel["height"] / 2),
@@ -64,6 +70,26 @@ def test_static_lookup(chrome, site, width):
         pw.expect(page.locator("#zoom-level")).not_to_have_text(zoom)
         assert not any("/api/" in p for p in requests)
         assert all(digest in p for p in requests if p.startswith("/maps/"))
+    finally:
+        page.close()
+
+
+def test_stalled_search_can_retry(chrome, site):
+    url, publish = site
+    publish()
+    page = chrome.new_page()
+    held = []
+    page.clock.install()
+    page.route("**/search.bin", lambda route: held.append(route), times=1)
+    try:
+        with page.expect_request("**/search.bin"):
+            page.goto(url)
+        page.locator("#query").fill("caps stash")
+        page.clock.run_for(300)  # Start the debounced second search before the deadline expires.
+        page.clock.fast_forward(61000)
+        pw.expect(page.locator("#result-status")).to_contain_text("Try again")
+        page.locator("#result-status button").click()
+        pw.expect(page.locator(".result")).to_have_count(3)
     finally:
         page.close()
 

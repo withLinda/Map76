@@ -1,7 +1,8 @@
 import gzip
 import json
 import struct
-from contextlib import closing
+import shutil
+from contextlib import closing, contextmanager
 
 import pytest
 from PIL import Image
@@ -101,3 +102,66 @@ def test_failed_rebuild(tmp_path, install_snapshot):
         build(data_root(), output)
     assert (output / "status.json").read_bytes() == before
     assert (output / f"maps/v1/{digest}/pins/0.bin").is_file()
+
+
+@pytest.mark.parametrize("inner", ["private", "site"])
+def test_case_alias_cannot_nest_private_and_public_files(tmp_path, inner):
+    from map76.export import build
+
+    outer = tmp_path / "dist"
+    outer.mkdir()
+    alias = tmp_path / "DIST"
+    if not alias.exists():
+        pytest.skip("Case-sensitive volume")
+    assert alias.samefile(outer)
+    nested = alias / "nested"
+    root, output = (nested, outer) if inner == "private" else (outer, nested)
+    with pytest.raises(ValueError, match="separate"):
+        build(root, output)
+    assert not (root / ".update.lock").exists()
+
+
+@pytest.mark.parametrize("name", ["style.css", "search-worker.js", "vendor/leaflet"])
+def test_unsafe_assets_cannot_replace_site(tmp_path, install_snapshot, monkeypatch, name):
+    from map76 import export
+
+    digest = install_snapshot()
+    output = tmp_path / "dist"
+    export.build(data_root(), output)
+    original = export.STATIC
+    source = shutil.copytree(original, tmp_path / "static")
+    monkeypatch.setattr(export, "STATIC", source)
+    asset = source / name
+    if name == "style.css":
+        asset.unlink()
+        asset.symlink_to(snapshot_dir(data_root(), digest) / f"images/{WORLD}.jpg")
+    elif name == "vendor/leaflet":
+        asset.rename(tmp_path / "external")
+        asset.symlink_to(tmp_path / "external")
+    else:
+        asset.write_bytes(b"")
+    with pytest.raises(ValueError, match="asset"):
+        export.build(data_root(), output)
+    for file in ("style.css", "search-worker.js", "vendor/leaflet/leaflet.js"):
+        assert (output / "static" / file).read_bytes() == (original / file).read_bytes()
+
+
+def test_cleanup_error_reports_installed_export(tmp_path, install_snapshot, monkeypatch, capsys):
+    from map76 import export
+
+    monkeypatch.chdir(tmp_path)
+    install_snapshot()
+    assert export.main() == 0
+    next_id = install_snapshot(prepare=split_group)
+    workspace = export.update_workspace
+
+    @contextmanager
+    def cleanup_error(root):
+        with workspace(root) as stage:
+            yield stage
+        raise OSError("cleanup error")
+
+    monkeypatch.setattr(export, "update_workspace", cleanup_error)
+    assert export.main() == 3
+    assert json.loads((tmp_path / "dist/status.json").read_text())["id"] == next_id
+    assert "installed" in capsys.readouterr().err

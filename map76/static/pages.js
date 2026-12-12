@@ -3,6 +3,7 @@
 // Loaded before app.js only in the static site. Pin all reads to the opening snapshot.
 window.map76Pages = (() => {
   let version, prefix, worker, sequence = 0;
+  let searchDeadline, rejectSearch;
 
   async function readStatus() {
     const response = await fetch("/status.json", {cache: "no-store"});
@@ -32,21 +33,30 @@ window.map76Pages = (() => {
     notice.hidden = false;
   }
 
+  function failSearch() {
+    clearTimeout(searchDeadline);
+    worker.terminate();
+    worker = null;
+    rejectSearch(new Error("The search reader could not load."));
+  }
+
   function search(query, area, offset, signal) {
     return new Promise((resolve, reject) => {
-      worker ??= new Worker("/static/search-worker.js");
+      rejectSearch = reject;
+      if (!worker) {
+        worker = new Worker("/static/search-worker.js");
+        worker.onerror = failSearch;
+        // One deadline for the worker and index download, even if the query changes.
+        searchDeadline = setTimeout(failSearch, 60000);
+      }
       const id = ++sequence;
       // Searches supersede each other. Keep the shared download alive while typing.
       signal.addEventListener("abort", () => reject(signal.reason), {once: true});
       worker.onmessage = ({data}) => {
         if (data.id !== id) return;
-        if (data.error) reject(new Error(data.error));
+        clearTimeout(searchDeadline);
+        if (data.error) failSearch();
         else resolve(data.result);
-      };
-      worker.onerror = () => {
-        worker.terminate();
-        worker = null;
-        reject(new Error("The search reader could not load."));
       };
       worker.postMessage({id, prefix, query, area: area === null ? null : Number(area), offset});
     });
