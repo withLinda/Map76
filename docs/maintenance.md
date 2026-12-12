@@ -4,7 +4,7 @@ To use the map, [open Map76](https://map76.withlinda.dev/) or follow the [player
 
 ## Build for Cloudflare Pages Free
 
-The public version runs entirely from static files. Python prepares the data on your computer. The player's browser searches a compressed index and loads only the map tiles and pin blocks it needs. Your computer can be off after upload. [Cloudflare does not charge for static requests](https://developers.cloudflare.com/pages/functions/pricing/). The site uses no Pages Functions, online database or storage subscription.
+The public version runs entirely from static files. GitHub Actions builds the site for a release. You can also build it locally. The player's browser searches a compressed index and loads only the map tiles and pin blocks it needs. Your computer can be off after upload. [Cloudflare does not charge for static requests](https://developers.cloudflare.com/pages/functions/pricing/). The site uses no Pages Functions, online database or storage subscription.
 
 ### Preview locally
 
@@ -41,21 +41,31 @@ To test the actual export with Chrome and Playwright installed, run `MAP76_TEST_
 
 First check [data and artwork permissions](#checks-and-credits). An upload makes the generated records and tiles publicly downloadable, even before connecting your own domain. Keep the original database, archives and `data/` private.
 
-The production project `map76` and its custom domain are already connected. To update them, deploy the checked build from the repository root with [Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/). The dashboard's drag-and-drop upload only accepts 1,000 files. These commands use the Wrangler version that published the first release.
+**Normal release:** Push your changes to `main`. Create a `vX.Y.Z` tag on that commit and publish it as the **latest** stable [GitHub release](https://github.com/withLinda/Map76/releases). A push, tag, draft or prerelease alone does not deploy the site.
+
+Follow [Deploy Map76 to Cloudflare Pages](https://github.com/withLinda/Map76/actions/workflows/deploy.yml) in **Actions**. The workflow builds the tagged commit, checks the downloaded map data against its SHA-256, and tests the export in Chrome. A separate job uploads only `dist/` to the `map76` project and compares `status.json` and `static/app.js` on both public domains with the build.
+
+**Retry:** In that workflow, select **Run workflow** on `main`. Leave the deployment box unchecked to test the latest stable release. Check it to publish that release again. A failed build leaves the live site in place. If the final comparison fails, check both domains before retrying: the upload has already run.
+
+**Credentials:** The GitHub `production` environment allows the `main` branch and `v*` tags. Keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in its environment secrets. For a replacement token, use [Account → Cloudflare Pages → Edit](https://developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/) for the account that owns `map76`.
+
+**Manual fallback:** To publish a checked local build, run [Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/) from the repository root. The dashboard's drag-and-drop upload only accepts 1,000 files.
 
 ```sh
-npx wrangler@4.45.3 pages deploy dist --project-name=map76 --branch=main
+npx wrangler@4.173.1 pages deploy dist --project-name=map76 --branch=main
 ```
 
 Check [the Pages site](https://map76.pages.dev/) and [the custom domain](https://map76.withlinda.dev/). Compare `/status.json` with `dist/status.json`, then test a search, an indoor map and **Show entrance**.
 
-**First-time setup for a separate site:** Use a current Node.js LTS and the Cloudflare Free plan. Sign in with `npx wrangler@4.45.3 login`. Create a Pages project with `npx wrangler@4.45.3 pages project create YOUR_PROJECT --production-branch=main`. Replace `YOUR_PROJECT` and the `--project-name` value in the deploy command with your own project name.
+**First-time setup for a separate site:** Use a current Node.js LTS and the Cloudflare Free plan. Sign in with `npx wrangler@4.173.1 login`. Create a Pages project with `npx wrangler@4.173.1 pages project create YOUR_PROJECT --production-branch=main`. Replace `YOUR_PROJECT` and the `--project-name` value in the deploy command with your own project name.
 
 In **Workers & Pages**, open the Pages project, then **Custom domains**. Add your subdomain [before adding the DNS record](https://developers.cloudflare.com/pages/configuration/custom-domains/). At Namecheap, use **Advanced DNS → Host Records → Add New Record**. Choose **CNAME Record**, the host label, the assigned production hostname (without `https://`) and TTL **Automatic**. The existing Map76 record is `map76` → `map76.pages.dev`. Leave nameservers, the root site and mail records as they are.
 
 ### Refresh or roll back
 
-Run `.venv/bin/python -m map76.update`, then `.venv/bin/python -m map76.export` with the same data and output directories. Test locally and repeat the [upload](#publish-at-map76withlindadev). An import alone does not update the public site.
+The [release workflow](../.github/workflows/deploy.yml) pins the Mappalachia archive separately from the Map76 version. To change the public data, review the new archive, update `DATA_TAG` and `DATA_SHA256` together on `main`, then publish a new Map76 release. A fresh GitHub runner builds only that snapshot.
+
+For a local refresh, run `.venv/bin/python -m map76.update`, then `.venv/bin/python -m map76.export` with the same data and output directories. Test locally before using the [manual fallback](#publish-at-map76withlindadev). An import alone does not update the public site.
 
 The export keeps the previous local build's map version available for open tabs. Keep both source snapshots in `data/`. Tabs older than that can reload to switch versions. To restore a live site quickly, select **Rollback to this deployment** on a previous [Pages production deployment](https://developers.cloudflare.com/pages/configuration/rollbacks/). To restore the local snapshot too, see [rollback commands](#updates-scheduling-and-rollback).
 
