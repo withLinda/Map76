@@ -43,3 +43,19 @@ def _tile(path, identity, zoom, x, y):
 
 def tile(path, zoom, x, y):
     return _tile(path, file_identity(path.stat()), zoom, x, y)
+
+
+def export_tiles(path, destination, *, world):
+    """Cut each resized level once. Indoor levels 2–4 use larger tiles at the same scale."""
+    image = _source(path, file_identity(path.stat()))
+    first = 0 if world else 2
+    size = TILE_SIZE << first
+    for zoom in range(first, MAX_ZOOM + 1):
+        side = TILE_SIZE << zoom
+        level = image if image.size == (side, side) else image.resize((side, side), Image.Resampling.LANCZOS)
+        for x in range(0, side, size):
+            column = destination / str(zoom) / str(x // size)
+            column.mkdir(parents=True)
+            for y in range(0, side, size):
+                with level.crop((x, y, x + size, y + size)) as part:
+                    part.save(column / f"{y // size}.jpg", "JPEG", quality=85)

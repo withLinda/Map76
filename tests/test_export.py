@@ -3,7 +3,10 @@ import json
 import struct
 from contextlib import closing
 
-from conftest import STASH, WORLD
+import pytest
+from PIL import Image
+
+from conftest import INTERIOR, STASH, WORLD, fixture_jpeg
 from map76 import queries
 from map76.snapshots import data_root, snapshot_dir
 
@@ -37,3 +40,64 @@ def test_catalog_matches_sqlite(tmp_path, install_snapshot):
                       for offset in range(0, count, 500)
                       for p in queries.points(db, space, base, lock, label, offset)["items"]]
             assert records[start:start + count] == points
+
+
+def test_export_versions_and_limits(tmp_path, install_snapshot):
+    from map76.export import build, check_limits
+
+    output = tmp_path / "dist"
+    first = install_snapshot()
+    build(data_root(), output)
+    second = install_snapshot(prepare=split_group)
+    report = build(data_root(), output)
+    status = json.loads((output / "status.json").read_text())
+    assert status["ready"] and status["id"] == second and status["previous"] == first
+    assert report["files"] == sum(f.is_file() for f in output.rglob("*"))
+    assert (output / "404.html").is_file() and (output / "index.html").is_file()
+    assert not [p for p in output.rglob("*") if p.suffix in {".db", ".zip", ".py"}]
+    for digest in (first, second):
+        base = output / "maps/v1" / digest
+        assert (base / "search.bin").is_file()
+        assert json.loads((base / f"context/{INTERIOR}.json").read_text())["entrances"][0]["id"] == 0x12E11
+        assert not (base / f"tiles/{INTERIOR}").exists()
+    check_limits(20000, 25 * 1024**2)
+    for count, size in ((20001, 10), (10, 25 * 1024**2 + 1)):
+        with pytest.raises(ValueError, match="Pages"):
+            check_limits(count, size)
+
+
+def test_tile_alignment(tmp_path, install_snapshot):
+    from map76.export import build
+
+    digest = install_snapshot(members={"img/cell/VTecAgCenter01.jpg": fixture_jpeg()})
+    output = tmp_path / "dist"
+    build(data_root(), output)
+    tiles = output / "maps/v1" / digest / "tiles"
+    assert len(list(tiles.rglob("*.jpg"))) == 341 + 21
+    for space, size, edge in ((WORLD, 256, 15), (INTERIOR, 1024, 3)):
+        for x, y, channel in ((0, 0, 0), (edge, 0, 2), (0, edge, 1)):
+            with Image.open(tiles / f"{space}/4/{x}/{y}.jpg") as tile:
+                assert tile.size == (size, size)
+                rgb = tile.getpixel((size // 2, size // 2))
+                assert rgb.index(max(rgb)) == channel
+
+
+def test_failed_rebuild(tmp_path, install_snapshot):
+    from map76.export import build
+
+    digest = install_snapshot()
+    output = tmp_path / "dist"
+    output.mkdir()
+    unrelated = output / "notes.txt"
+    unrelated.write_text("Keep this file")
+    with pytest.raises(ValueError, match="output"):
+        build(data_root(), output)
+    assert unrelated.read_text() == "Keep this file"
+    output = tmp_path / "site"
+    build(data_root(), output)
+    before = (output / "status.json").read_bytes()
+    (snapshot_dir(data_root(), digest) / "map.db").write_bytes(b"broken")
+    with pytest.raises(ValueError, match="checksum"):
+        build(data_root(), output)
+    assert (output / "status.json").read_bytes() == before
+    assert (output / f"maps/v1/{digest}/pins/0.bin").is_file()

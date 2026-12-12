@@ -11,17 +11,9 @@ from PIL import Image
 from werkzeug.exceptions import HTTPException
 
 from map76 import queries, tiles
+from map76.assets import PUBLIC_ASSETS
 from map76.snapshots import DIGEST, active_snapshot_id, data_root, file_identity, read_manifest, snapshot_dir
 from map76.update import COORDINATE_VALIDATION, check_coordinates, validate_manifest
-
-
-PUBLIC_ASSETS = {
-    "index.html", "app.js", "style.css",
-    "vendor/leaflet/leaflet.css", "vendor/leaflet/leaflet.js", "vendor/leaflet/LICENSE",
-    "vendor/leaflet/images/layers.png", "vendor/leaflet/images/layers-2x.png",
-    "vendor/leaflet/images/marker-icon.png", "vendor/leaflet/images/marker-icon-2x.png",
-    "vendor/leaflet/images/marker-shadow.png",
-}
 
 
 class MapApp(Flask):
