@@ -1,6 +1,5 @@
 """Browser checks at the public entry point. See README for the Chrome setup."""
 
-import hashlib
 import re
 import threading
 from contextlib import contextmanager
@@ -10,7 +9,6 @@ import pytest
 from werkzeug.serving import make_server
 
 from conftest import INTERIOR, STASH, WORLD, fixture_jpeg
-from map76 import update
 from map76.app import create_app
 from map76.snapshots import data_root
 
@@ -40,18 +38,9 @@ def chrome():
 
 
 @pytest.fixture
-def installed(tmp_path, archive_factory, monkeypatch):
-    root = tmp_path / "private"
-    monkeypatch.setenv("MAP76_DATA", str(root))
-
-    def install(**kwargs):
-        archive = archive_factory(**kwargs)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        assert update.main(["--archive", str(archive), "--sha256", digest, "--tag", "2.1.1.0"]) == 0
-        return digest
-
-    with serve(root) as url:
-        yield url, install
+def installed(install_snapshot):
+    with serve(data_root()) as url:
+        yield url, install_snapshot
 
 
 @pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])

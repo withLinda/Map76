@@ -1,3 +1,4 @@
+import hashlib
 import io
 import sqlite3
 import zipfile
@@ -7,6 +8,8 @@ from tempfile import mkdtemp
 
 import pytest
 from PIL import Image
+
+from map76 import update
 
 
 WORLD = 2480661
@@ -102,3 +105,16 @@ def archive_factory(tmp_path):
         return archive
 
     return make
+
+
+@pytest.fixture
+def install_snapshot(tmp_path, archive_factory, monkeypatch):
+    monkeypatch.setenv("MAP76_DATA", str(tmp_path / "private"))
+
+    def install(**kwargs):
+        archive = archive_factory(**kwargs)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert update.main(["--archive", str(archive), "--sha256", digest, "--tag", "2.1.1.0"]) == 0
+        return digest
+
+    return install
