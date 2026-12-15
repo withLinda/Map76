@@ -15,6 +15,49 @@ from map76.snapshots import active_snapshot_id, data_root, snapshot_dir
 
 
 @pytest.mark.skipif(not os.environ.get("MAP76_TEST_SITE"), reason="Set MAP76_TEST_SITE to a local export.")
+def test_exported_feedback(chrome):
+    site = Path(os.environ["MAP76_TEST_SITE"]).resolve()
+    endpoint = "https://feedback.withlinda.dev"
+    with static_server(site) as url:
+        page = chrome.new_page()
+        page.set_default_timeout(5000)
+        failed_assets, errors, requests = [], [], []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("response", lambda r: failed_assets.append(r.url) if r.status >= 400 else None)
+
+        def offline(route):
+            request = route.request
+            if request.url.startswith(url + "/"):
+                return route.continue_()
+            requests.append((request.method, request.url))
+            if request.method == "GET" and request.url.startswith(endpoint + "/v1/sites/map76/feedback?"):
+                return route.fulfill(json={"feedback": []})
+            route.abort()
+
+        page.route("**/*", offline)
+        try:
+            page.goto(url)
+            link = page.get_by_role("link", name="Feedback")
+            assert link.is_visible()
+            assert not requests
+            link.click()
+            page.wait_for_url(url + "/feedback/")
+            board = page.locator("[data-afb-board]")
+            assert board.get_attribute("data-endpoint") == endpoint
+            page.locator("feedback-view[data-empty]").wait_for()
+            assert len(requests) == 1
+            assert page.locator(".brand img").evaluate("image => image.naturalWidth > 0")
+            assert page.locator("feedback-view").evaluate("el => getComputedStyle(el).display === 'block'")
+            page.get_by_role("link", name="Feedback privacy").click()
+            page.wait_for_url(url + "/feedback/privacy/")
+            page.get_by_role("link", name="Back to map").click()
+            page.wait_for_url(url + "/")
+            assert not failed_assets and not errors
+        finally:
+            page.close()
+
+
+@pytest.mark.skipif(not os.environ.get("MAP76_TEST_SITE"), reason="Set MAP76_TEST_SITE to a local export.")
 def test_real_site_matches_snapshot(chrome):
     site = Path(os.environ["MAP76_TEST_SITE"]).resolve()
     assert (site / "status.json").is_file(), "Build the static map with python -m map76.export first."

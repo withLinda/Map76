@@ -1,0 +1,14 @@
+{
+  "name": "map76-feedback",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1 --port 4323",
+    "build": "astro build",
+    "build:local": "astro build --mode preview"
+  },
+  "dependencies": {
+    "astro": "7.4.13",
+    "astro-feedback-board": "0.4.2"
+  }
+}

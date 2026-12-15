@@ -1,0 +1,49 @@
+---
+import Layout from "../Layout.astro";
+---
+<Layout title="Feedback privacy" privacy>
+  <a href="/feedback/">← Back to feedback</a>
+  <h1>Feedback privacy</h1>
+  <p>You can read, vote and post without an account. We review posts and replies before publishing them.
+    Anyone can read approved text and see the public name you choose. Leave out personal details.</p>
+
+  <h2>What the board receives</h2>
+  <p>Cloudflare handles requests, including your IP address, even when you only read the board.
+    The board can start a spam check when you select a form field. It sends your text and category
+    only when you select <strong>Send</strong>.</p>
+  <p>Map76 does not automatically attach your searches, coordinates or activity history.
+    The address of the feedback page can be public. The service keeps the site address and path,
+    without the query string or the part after <code>#</code>.</p>
+  <p>The service uses Cloudflare D1 to store submissions, names, categories, timestamps, progress,
+    votes and moderation decisions.</p>
+
+  <h2>What stays in your browser</h2>
+  <p>Both options below are off by default. The board does not need cookies.</p>
+  <p><strong>Save draft in this tab</strong> keeps a new post’s text and category in the tab’s
+    session storage, even after a reload or failed send. It does not save your name or replies.
+    Clearing the text, turning the option off, receiving confirmation or ending the tab session
+    removes the draft.</p>
+  <p><strong>Remember this device</strong> saves a random token and your nickname in local storage
+    after a successful submission. The service uses a hash of the token to
+    show <strong>Your posts</strong> and new replies in that browser.</p>
+
+  <h2>How long the service keeps data</h2>
+  <p>Approved posts stay until deleted. Pending posts wait for review. Daily cleanup removes
+    rejected posts and spam more than 30 days after creation. It clears temporary IP hashes and
+    quota records older than two days, old daily salts and expired spam-check signatures.</p>
+
+  <h2>How to delete your posts</h2>
+  <p>In a remembered browser, open <strong>Your posts</strong> and choose <strong>Delete</strong>.
+    Deleting a thread also removes its replies and votes, including those from others.</p>
+  <p><strong>Forget</strong> in the form deletes the data linked to that device token, including
+    posts, replies on those posts, votes, reactions, read markers, generated names and trust settings.
+    Votes made before you chose to remember the device cannot be linked to the token.</p>
+  <p>Clearing browser storage removes your access to these controls. It does not delete server data.</p>
+</Layout>
+
+<style>
+  h1, h2 { font-family: var(--serif); line-height: 1.15; }
+  h1 { font-size: clamp(2rem, 6vw, 3rem); margin-bottom: 1rem; }
+  h2 { margin-top: 1.6em; }
+  p { line-height: 1.65; max-width: 70ch; }
+</style>

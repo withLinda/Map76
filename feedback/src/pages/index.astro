@@ -1,0 +1,20 @@
+---
+import Layout from "../Layout.astro";
+import FeedbackBoard from "../board/FeedbackBoard.astro";
+
+const local = import.meta.env.DEV || import.meta.env.MODE === "preview";
+---
+<Layout title="Feedback">
+  <FeedbackBoard
+    app="Map76"
+    site="map76"
+    endpoint={local ? "http://127.0.0.1:8787" : "https://feedback.withlinda.dev"}
+    lang="en"
+    privacyUrl="/feedback/privacy/"
+    strings={{
+      privacyHint: "We review posts and replies before publishing. Leave out personal details.",
+    }}
+  >
+    <p class="intro">Help improve Map76. Share an idea, report a bug, or tell us about a missing or incorrect map location.</p>
+  </FeedbackBoard>
+</Layout>

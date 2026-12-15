@@ -5,6 +5,10 @@ __pycache__/
 .pytest_cache/
 /data/
 /dist/
+/feedback/node_modules/
+/feedback/.astro/
+/feedback/dist/
+/output/playwright/
 /.map76-export-*/
 /assets/
 snapshots/

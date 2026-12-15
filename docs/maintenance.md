@@ -4,15 +4,16 @@ To use the map, [open Map76](https://map76.withlinda.dev/) or follow the [player
 
 ## Build for Cloudflare Pages Free
 
-The public version runs entirely from static files. GitHub Actions builds the site for a release. You can also build it locally. The player's browser searches a compressed index and loads only the map tiles and pin blocks it needs. Your computer can be off after upload. [Cloudflare does not charge for static requests](https://developers.cloudflare.com/pages/functions/pricing/). The site uses no Pages Functions, online database or storage subscription.
+GitHub Actions builds a static site for each release. The player's browser searches a compressed index and loads only the map tiles and pin blocks it needs. Your computer can be off after upload. [Cloudflare does not charge for static requests](https://developers.cloudflare.com/pages/functions/pricing/). Only the feedback board contacts the shared feedback service. The map works independently.
 
 ### Preview locally
 
-On macOS or Linux, use Python **3.11 or newer** with SQLite **3.37 or newer**. Run these commands from the project root:
+On macOS or Linux, use Python **3.11 or newer** with SQLite **3.37 or newer**, plus **Node 24** and npm for the feedback build. Run these commands from the project root:
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+npm ci --prefix feedback
 export MAP76_DATA="$PWD/data"
 ```
 
@@ -22,7 +23,7 @@ If you already have a verified local snapshot, skip the next command. Otherwise,
 .venv/bin/python -m map76.update
 ```
 
-Build the site and serve **only** the generated folder:
+Build the site and serve **only** the generated folder. This is a production build. Its feedback page connects to the live service, even on your computer. Use the [local feedback preview](#test-feedback-locally) for test submissions.
 
 ```sh
 .venv/bin/python -m map76.export
@@ -35,15 +36,36 @@ Wait for **Static map ready in dist/**. Open **http://127.0.0.1:8080/** and try 
 
 If the exporter reports **New site installed** with exit code `3`, the new `dist/` is in place but cleanup failed. Check the reported path and available disk space before the next build.
 
-To test the actual export with Chrome and Playwright installed, run `MAP76_TEST_SITE=dist .venv/bin/python -m pytest -q`. The test starts a private file server and compares the exported site to your active SQLite snapshot.
+The exporter builds the isolated Astro project in `feedback/` into a new staging directory. It checks the two HTML pages, the board and form scripts, the stylesheet and imported files before replacing `dist/`. The release contains `feedback/index.html`, `feedback/privacy/index.html` and `feedback/_astro/`.
+
+The checked-in wrapper, styles and theme use `astro-feedback-board@0.4.2`. `confirm-submissions.mjs` checks the receipt before clearing a draft. `protect-board.mjs` enables the forms after the client starts and keeps replies with the right thread. When upgrading, check both plugins and the generated file names in `map76/feedback.py`. Run the feedback tests before removing either plugin.
+
+To test the actual export with Chrome and Playwright installed, run `MAP76_TEST_SITE=dist .venv/bin/python -m pytest -q`. The tests start a private file server, compare the exported site to your active SQLite snapshot and intercept feedback requests in Chrome.
+
+### Test feedback locally
+
+1. Use the existing local feedback Worker at `http://127.0.0.1:8787`. If it is stopped, follow **Run the local demo** in the shared feedback board's `skill.md` with Node 24.
+2. In the [local dashboard](http://127.0.0.1:8787/admin#sites), create site `map76`, name `Map76`, or edit its existing card. Set **Origins** to `http://127.0.0.1:8000` for Flask. Add `http://127.0.0.1:4323` separated by a space for the Astro dev server. Select **Review all** for all three moderation settings, set **Approvals before trusting a device** to `0` and leave the site unpaused.
+3. From the Map76 root, after installing the dependencies above, run:
+
+   ```sh
+   npm run build:local --prefix feedback
+   .venv/bin/python -m flask --app 'map76.app:create_app()' run --host 127.0.0.1 --port 8000
+   ```
+
+4. Open [the map](http://127.0.0.1:8000/) and choose **Feedback**. Check that requests go to `127.0.0.1:8787` before submitting. In a private window, check that a new post and reply stay hidden until you approve each one in the local **Queue**. Check votes, status and team replies. In the original browser, check **Your posts** after opting in to **Remember this device**.
+
+Repeat the local build after editing feedback files. For live editing, run `npm run dev --prefix feedback` and open [the board alone](http://127.0.0.1:4323/feedback/). Keep Flask running on port 8000 for **Back to map**. The ports have separate browser storage.
 
 ### Publish at map76.withlinda.dev
 
 First check [data and artwork permissions](#checks-and-credits). An upload makes the generated records and tiles publicly downloadable, even before connecting your own domain. Keep the original database, archives and `data/` private.
 
+**Before the first feedback release:** In [production Sites](https://feedback.withlinda.dev/admin#sites), register `map76` as `Map76` with the origin `https://map76.withlinda.dev` (no path or trailing slash). Use **Review all** for all three modes, automatic trust threshold `0`, and leave the site unpaused. Keep development origins out of production. The board is intended for the custom domain. Check the [feedback privacy notice](../feedback/src/pages/privacy.astro) before launch.
+
 **Normal release:** Push your changes to `main`. Create a `vX.Y.Z` tag on that commit and publish it as the **latest** stable [GitHub release](https://github.com/withLinda/Map76/releases). A push, tag, draft or prerelease alone does not deploy the site.
 
-Follow [Deploy Map76 to Cloudflare Pages](https://github.com/withLinda/Map76/actions/workflows/deploy.yml) in **Actions**. The workflow builds the tagged commit, checks the downloaded map data against its SHA-256, and tests the export in Chrome. A separate job uploads only `dist/` to the `map76` project and compares `status.json` and `static/app.js` on both public domains with the build.
+Follow [Deploy Map76 to Cloudflare Pages](https://github.com/withLinda/Map76/actions/workflows/deploy.yml) in **Actions**. The workflow installs the tagged dependencies, checks the downloaded map data against its SHA-256, builds both parts and tests the export in Chrome. A separate job uploads only `dist/` to the `map76` project and compares `status.json` and `static/app.js` on both public domains with the build. After launch, open [Feedback](https://map76.withlinda.dev/feedback/) and check that the public list loads. The `GET /v1/sites/map76/feedback` response should be `200` with `Access-Control-Allow-Origin: https://map76.withlinda.dev`.
 
 **Retry:** In that workflow, select **Run workflow** on `main`. Leave the deployment box unchecked to test the latest stable release. Check it to publish that release again. A failed build leaves the live site in place. If the final comparison fails, check both domains before retrying: the upload has already run.
 
@@ -81,7 +103,7 @@ export MAP76_DATA="$PWD/data"
 .venv/bin/python -m flask --app 'map76.app:create_app()' run --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000/**. Press `Ctrl-C` in the terminal to stop the server. There is no frontend build or CDN dependency.
+Open **http://127.0.0.1:8000/**. Press `Ctrl-C` in the terminal to stop the server. The map works without Node. For the board, follow [Test feedback locally](#test-feedback-locally). Flask serves the separate `feedback/dist/` build. Without it, the feedback route returns `503`.
 
 This checkout can use the snapshot already in `data/`. On a fresh checkout, the page will say **Map unavailable**. In a second terminal at the repository root, import the latest stable release:
 
@@ -109,7 +131,7 @@ export MAP76_DATA=/var/lib/map76
 .venv/bin/gunicorn --bind 127.0.0.1:8000 --workers 1 --threads 4 'map76.app:create_app()'
 ```
 
-Use the Gunicorn command for production. For an always-on service, configure your process supervisor with working directory `/srv/map76`, environment `MAP76_DATA=/var/lib/map76`, the same account, and executable `/srv/map76/.venv/bin/gunicorn` with the arguments above. Each worker has its own decoded-image and tile caches; account for that memory before increasing the worker count.
+Use the Gunicorn command for production. To serve the board, run `npm ci --prefix feedback` and `npm run build --prefix feedback` with Node 24 before starting Gunicorn. Register the actual HTTPS origin in the shared service. For an always-on service, configure your process supervisor with working directory `/srv/map76`, environment `MAP76_DATA=/var/lib/map76`, the same account, and executable `/srv/map76/.venv/bin/gunicorn` with the arguments above. Each worker has its own decoded-image and tile caches; account for that memory before increasing the worker count.
 
 For public access, choose a host URL or domain and finish the rights check below. Configure an HTTPS reverse proxy to forward **all paths** to `127.0.0.1:8000`. Only the proxy should listen publicly. Do not configure a public file server for the checkout or `/var/lib/map76`. Keep `/api/status` uncached; successful snapshot-specific API and tile URLs are immutable. Visit `/` and check `/api/status` through the proxy.
 
@@ -185,7 +207,7 @@ Exit `0` means the selection completed. Exit `1` means update failed before sele
 
 ## Checks and credits
 
-From the project root, run `.venv/bin/python -m pytest -q tests/test_update.py tests/test_api.py` for the importer and HTTP tests. For the full suite, install **Google Chrome** and the optional Python browser driver:
+From the project root, run `.venv/bin/python -m pytest -q tests/test_update.py tests/test_api.py` for the importer and HTTP tests. For the full suite, install **Google Chrome**, the Node dependencies above and the Python browser driver:
 
 ```sh
 .venv/bin/python -m pip install playwright

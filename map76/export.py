@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from map76 import queries, tiles
 from map76.assets import PUBLIC_ASSETS
 from map76.catalog import write_catalog
+from map76.feedback import build_feedback
 from map76.snapshots import (
     DIGEST, active_snapshot_id, data_root, exchange_directories, snapshot_dir, update_workspace,
 )
@@ -111,6 +112,7 @@ def build(root: Path, output: Path) -> dict:
             previous = previous_version(output, active)
             stage = Path(temporary)
             write_site(stage)
+            build_feedback(stage / "feedback")
             maps = stage / "maps" / FORMAT
             status = write_snapshot(root, active, maps / active)
             if previous:

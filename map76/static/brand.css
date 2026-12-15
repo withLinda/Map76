@@ -1,0 +1,58 @@
+:root {
+  --forest: #193c35;
+  --forest-light: #31584d;
+  --paper: #faf8ef;
+  --accent: #f1ce79;
+  --serif: Georgia, "Times New Roman", serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 16px/1.45 system-ui, sans-serif;
+}
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  min-height: 4.25rem;
+  padding: .55rem clamp(1rem, 2.2vw, 2.3rem);
+  color: var(--paper);
+  background: var(--forest);
+  border-bottom: 3px solid #bfaa73;
+}
+.brand { display: flex; align-items: center; gap: .7rem; color: inherit; text-decoration: none; }
+.wordmark { margin: 0; font: bold 1.85rem/1 var(--serif); letter-spacing: -.06em; white-space: nowrap; }
+.wordmark b { color: var(--accent); }
+.brand-subtitle { border-left: 1px solid #769081; margin-left: .35rem; padding-left: .95rem; color: #e4e9db; font-size: .9rem; }
+.header-actions { display: flex; gap: .55rem; }
+.masthead .header-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: .5rem .8rem;
+  border: 1px solid #658177;
+  border-radius: .45rem;
+  color: #f5f5e9;
+  background: transparent;
+  font: 650 .83rem/1.45 system-ui, sans-serif;
+  text-decoration: none;
+}
+.masthead .header-action:hover { background: var(--forest-light); }
+.masthead :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.header-action span { margin-left: .4rem; }
+@media (max-width: 720px), (max-height: 500px) and (orientation: landscape) {
+  .masthead { min-height: 3.25rem; gap: .4rem; padding: .2rem .8rem; }
+  .brand { gap: .45rem; }
+  .brand img { width: 2rem; height: 2rem; }
+  .wordmark { font-size: 1.45rem; }
+  .brand-subtitle, .header-action span { display: none; }
+  .header-actions { gap: .35rem; }
+  .masthead .header-action { padding-inline: .6rem; }
+}
+@media (max-width: 350px) {
+  .masthead { padding-inline: .5rem; }
+  .masthead .header-action { padding-inline: .4rem; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .masthead { min-height: 2.6rem; padding-block: 0; }
+  .masthead .header-action { min-height: 2.25rem; }
+}

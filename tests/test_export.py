@@ -1,8 +1,11 @@
 import gzip
 import json
+import re
 import struct
 import shutil
+import subprocess
 from contextlib import closing, contextmanager
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -102,6 +105,56 @@ def test_failed_rebuild(tmp_path, install_snapshot):
         build(data_root(), output)
     assert (output / "status.json").read_bytes() == before
     assert (output / f"maps/v1/{digest}/pins/0.bin").is_file()
+
+
+def test_failed_feedback_export(tmp_path, install_snapshot, monkeypatch):
+    from map76.export import build
+
+    install_snapshot()
+    output = tmp_path / "dist"
+    build(data_root(), output)
+    board = output / "feedback"
+    previous = (output / "status.json").read_bytes()
+    assert b"https://feedback.withlinda.dev" in (board / "index.html").read_bytes()
+    assert b"127.0.0.1" not in (board / "index.html").read_bytes()
+    install_snapshot(prepare=split_group)
+
+    # Break the output at the external build boundary, before Python validates it.
+    def broken_build(command, **kwargs):
+        if failure == "error":
+            raise subprocess.CalledProcessError(1, command)
+        target = Path(command[command.index("--outDir") + 1])
+        shutil.copytree(board, target)
+        css = next((target / "_astro").glob("*.css"))
+        if failure == "missing":
+            css.unlink()
+        elif failure == "empty":
+            (target / "privacy/index.html").write_bytes(b"")
+        elif failure == "linked":
+            css.unlink()
+            css.symlink_to(data_root() / "active.json")
+        elif failure == "extra":
+            (target / "private.db").write_bytes(b"private")
+        elif failure == "hardlink":
+            css.unlink()
+            css.hardlink_to(data_root() / "active.json")
+        elif failure == "unused":
+            (target / "_astro/unused.12345678.js").write_text("private")
+        elif failure == "form":
+            form = next((target / "_astro").glob("FeedbackForm.*.js"))
+            html = target / "index.html"
+            html.write_text(re.sub(r"<script[^>]*" + re.escape(form.name) + r"[^>]*></script>", "", html.read_text()))
+            form.unlink()
+        elif failure == "oversize":
+            with css.open("ab") as stream:
+                stream.truncate(25 * 1024**2 + 1)
+
+    monkeypatch.setattr(subprocess, "run", broken_build)
+    for failure in ("error", "missing", "empty", "linked", "extra", "oversize", "hardlink", "unused", "form"):
+        with pytest.raises(ValueError, match="Pages" if failure == "oversize" else "(?i)feedback"):
+            build(data_root(), output)
+        assert (output / "status.json").read_bytes() == previous
+        assert (board / "index.html").is_file()
 
 
 @pytest.mark.parametrize("inner", ["private", "site"])

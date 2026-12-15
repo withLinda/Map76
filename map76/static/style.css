@@ -2,14 +2,7 @@
   color-scheme: light;
   --ink: #22352d;
   --muted: #52635a;
-  --forest: #193c35;
-  --forest-light: #31584d;
-  --paper: #faf8ef;
   --line: #d9dacb;
-  --accent: #f1ce79;
-  --serif: Georgia, "Times New Roman", serif;
-  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font: 16px/1.45 system-ui, sans-serif;
   color: var(--ink);
 }
 * { box-sizing: border-box; }
@@ -26,14 +19,6 @@ h1, h2, h3, p { margin: 0; }
 h2 { font: bold 1.7rem/1.16 var(--serif); }
 h3 { font-size: 1rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.masthead { background: var(--forest); color: var(--paper); min-height: 4.25rem; display: flex; align-items: center; justify-content: space-between; padding: .55rem clamp(1rem, 2.2vw, 2.3rem); gap: 1rem; border-bottom: 3px solid #bfaa73; }
-.brand { display: flex; align-items: center; gap: .7rem; }
-.brand svg, .brand b { color: var(--accent); }
-.brand h1 { font: bold 1.85rem/1 var(--serif); letter-spacing: -.06em; white-space: nowrap; }
-.brand-subtitle { border-left: 1px solid #769081; margin-left: .35rem; padding-left: .95rem; color: #e4e9db; font-size: .9rem; }
-.header-action { color: #f5f5e9; background: transparent; border-color: #658177; font-size: .83rem; }
-.header-action:hover:not(:disabled) { background: var(--forest-light); }
-.header-action span { margin-left: .3rem; }
 .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(19rem, 27vw, 26rem) minmax(0, 1fr); }
 .panel { min-height: 0; min-width: 0; background: var(--paper); border-right: 1px solid #b5bcac; display: flex; flex-direction: column; }
 #panel-body { overflow: auto; overscroll-behavior: contain; flex: 1; scrollbar-width: thin; }
@@ -116,10 +101,6 @@ label.result:hover, label.result:has(:checked) { background: #e9eddf; }
 #guide p { margin: .75rem 0; }
 #guide::backdrop { background: #172f27aa; }
 @media (max-width: 720px), (max-height: 500px) and (orientation: landscape) {
-  .masthead { min-height: 3.25rem; padding: .35rem .8rem; }
-  .brand svg { width: 2rem; height: 2rem; }
-  .brand h1 { font-size: 1.45rem; }
-  .brand-subtitle { display: none; }
   .workspace { display: flex; flex-direction: column-reverse; }
   .map-area { flex: 1; }
   .panel { height: 46%; border: 0; }
@@ -147,7 +128,6 @@ label.result:hover, label.result:has(:checked) { background: #e9eddf; }
   .text-button { margin-bottom: .5rem; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
-  .masthead { min-height: 2.6rem; }
   .workspace { display: grid; grid-template-columns: minmax(13rem, 34%) minmax(0, 1fr); }
   .workspace:has(.panel.collapsed) { grid-template-columns: 2.65rem minmax(0, 1fr); }
   .panel, .panel.collapsed { height: auto; }

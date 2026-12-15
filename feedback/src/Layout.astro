@@ -1,0 +1,64 @@
+---
+import "../../map76/static/brand.css";
+import logo from "../../map76/static/logo.svg?raw";
+import { feedbackTheme } from "./board/theme";
+
+interface Props {
+  title: string;
+  privacy?: boolean;
+}
+
+const { title, privacy } = Astro.props;
+const mapUrl = import.meta.env.DEV ? "http://127.0.0.1:8000/" : "/";
+const icon = `data:image/svg+xml,${encodeURIComponent(logo)}`;
+---
+<!doctype html>
+<html lang="en" class="feedback-theme map76">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#193c35" />
+    <meta name="referrer" content="no-referrer" />
+    <!-- Only the board's fetch client may submit. Never fall back to a GET with the draft. -->
+    <meta http-equiv="Content-Security-Policy" content="form-action 'none'" />
+    <title>{title} · Map76</title>
+    <link rel="icon" href={icon} />
+    {privacy && <style is:global set:html={feedbackTheme}></style>}
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="brand" href={mapUrl}>
+        <img src={icon} width="42" height="42" alt="" />
+        <span class="wordmark">Map <b>76</b></span>
+        <span class="brand-subtitle">Appalachian field atlas</span>
+      </a>
+      <a class="header-action" href={mapUrl}>← Back to map</a>
+    </header>
+    <main><slot /></main>
+    <footer>
+      {privacy
+        ? <a href="/feedback/">← Back to feedback</a>
+        : <a href="/feedback/privacy/">Feedback privacy</a>}
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  * { box-sizing: border-box; }
+  .map76 feedback-view { --title-font: var(--serif); }
+  body { margin: 0; background: var(--canvas); color: var(--ink); }
+  main, footer { width: min(48rem, 100% - 2rem); margin-inline: auto; }
+  main { padding-block: clamp(1.5rem, 5vw, 2.5rem) 1rem; }
+  a { color: var(--link); text-underline-offset: .2em; }
+  a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+  .map76 feedback-view h1 { font-weight: bold; margin-bottom: .75rem; }
+  html:not([data-feedback-ready]) :is(.afb-board-new, .afb-thread .afb-panel:has(form)),
+  html[data-feedback-ready] .forms-unavailable { display: none; }
+  .afb-thread:not(:has([data-afb-thread-post] article)) .afb-panel:has(form) { display: none; }
+  .intro { color: var(--secondary); font-size: 1.0625rem; max-width: 60ch; margin: 0 0 1.5rem; }
+  footer { padding-bottom: 2rem; font-size: .9rem; }
+  footer a, main > a { display: inline-flex; align-items: center; min-height: var(--action-height); }
+  @media (max-width: 380px) {
+    .map76 feedback-view h1 { font-size: 1.7rem; }
+  }
+</style>

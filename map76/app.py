@@ -6,11 +6,11 @@ import sqlite3
 from functools import lru_cache
 from pathlib import Path
 
-from flask import Blueprint, Flask, Response, abort, g, request
+from flask import Blueprint, Flask, Response, abort, g, request, send_from_directory
 from PIL import Image
 from werkzeug.exceptions import HTTPException
 
-from map76 import queries, tiles
+from map76 import feedback, queries, tiles
 from map76.assets import PUBLIC_ASSETS
 from map76.snapshots import DIGEST, active_snapshot_id, data_root, file_identity, read_manifest, snapshot_dir
 from map76.update import COORDINATE_VALIDATION, check_coordinates, validate_manifest
@@ -88,6 +88,7 @@ def ready_manifest(root, snapshot_id):
 
 def create_app(data_dir=None):
     app = MapApp(__name__)
+    app.config["FEEDBACK_DIR"] = feedback.PROJECT / "dist"
     root = data_root(data_dir).resolve()
     public = Path(app.static_folder).resolve()
     # A not-yet-created data path can descend from a differently cased alias.
@@ -101,6 +102,20 @@ def create_app(data_dir=None):
     @app.get("/")
     def index():
         return app.send_static_file("index.html")
+
+    @app.get("/feedback/", defaults={"name": "index.html"})
+    @app.get("/feedback/privacy/", defaults={"name": "privacy/index.html"})
+    @app.get("/feedback/_astro/<filename>")
+    def feedback_page(name=None, filename=None):
+        directory = app.config["FEEDBACK_DIR"]
+        try:
+            files = feedback.public_files(directory)
+        except (OSError, ValueError):
+            abort(503, "Feedback is unavailable. Build the feedback pages first.")
+        path = name or f"_astro/{filename}"
+        if path not in files:
+            abort(404)
+        return send_from_directory(directory, path)
 
     @app.get("/api/status")
     def status():

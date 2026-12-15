@@ -48,6 +48,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the tagged feedback build dependencies
+        # Manual retries can still select a release from before the board was added.
+        if: hashFiles('feedback/package.json') != ''
+        run: npm ci --prefix feedback
       - name: Build with the reviewed Mappalachia snapshot
         env:
           DATA_TAG: "2.1.1.0"
@@ -58,8 +66,11 @@ jobs:
             "https://github.com/AHeroicLlama/Mappalachia/releases/download/$DATA_TAG/Mappalachia.zip"
           python -m map76.update --archive "$RUNNER_TEMP/Mappalachia.zip" --tag "$DATA_TAG" --sha256 "$DATA_SHA256"
           python -m map76.export
-      - name: Check the public files, map searches and entrances in Chrome
+      - name: Check the public files, feedback, map searches and entrances in Chrome
         run: MAP76_TEST_SITE=dist python -m pytest -q tests/test_pages_real.py
+      - name: Check feedback forms, draft recovery and Flask
+        if: hashFiles('tests/test_feedback.py') != ''
+        run: python -m pytest -q tests/test_feedback.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'release' || inputs.deploy
         with:

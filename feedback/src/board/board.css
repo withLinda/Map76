@@ -1,0 +1,270 @@
+/* The app supplies the surrounding page. Keep all overrides local to this board. */
+feedback-view {
+  display: block;
+  container-type: inline-size;
+  position: relative;
+  margin-inline: auto;
+  max-width: 48rem;
+  color: var(--ink);
+  background: var(--canvas);
+  --afb-bg: var(--canvas);
+  --afb-bg-subtle: var(--panel);
+  --afb-fg: var(--ink);
+  --afb-muted: var(--secondary);
+  --afb-border: var(--line);
+  --afb-border-strong: var(--control);
+  --afb-accent: var(--link);
+  --afb-accent-fg: var(--canvas);
+  --afb-success: var(--success);
+  --afb-error: var(--danger);
+  --afb-radius: var(--radius);
+}
+
+feedback-view h1 {
+  margin: 0 0 1.5rem;
+  font: 500 clamp(2rem, 7cqi, 3.125rem)/1.1 var(--title-font);
+  letter-spacing: -.04em;
+  min-height: var(--action-height);
+  display: flex;
+  align-items: center;
+}
+
+feedback-view .afb-board {
+  --_shadow: none;
+  --_shadow-hover: none;
+  --_ring: 0 0 0 2px var(--focus);
+  scroll-margin-top: 5rem;
+}
+
+feedback-view :is(.afb-board, .afb-list-view, .afb-thread, .afb-list, .afb-replies, .afb-form, .afb-field) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+feedback-view .afb-list-view, feedback-view .afb-list { gap: 0; }
+feedback-view .afb-button {
+  --_accent: var(--primary);
+  --_accent-fg: var(--on-primary);
+  min-height: var(--action-height);
+  padding: .625rem 1rem;
+  border: 0;
+  border-radius: var(--radius);
+  font-size: .9375rem;
+  font-weight: 650;
+}
+feedback-view .afb-button:hover { background: var(--primary-hover); }
+feedback-view .afb-button:active { background: var(--primary-pressed); transform: none; }
+feedback-view .afb-button:disabled { background: var(--inset); color: var(--secondary); opacity: 1; }
+feedback-view .afb-board-new[open] summary {
+  background: var(--panel);
+  color: var(--ink);
+}
+feedback-view .afb-board-new[open] summary:hover { background: var(--inset); }
+feedback-view :is(.afb-privacy-link, .afb-link-button, .afb-back) { color: var(--link); }
+feedback-view .afb-back {
+  border: 0;
+  min-height: var(--action-height);
+  padding-inline: .5rem;
+}
+
+/* Only the short English controls share the heading line. Reflow on zoom. */
+@container (min-width: 17.5rem) {
+  feedback-view h1 { padding-inline-end: 9.75rem; }
+  feedback-view :is(.afb-board-new > summary, .afb-back) {
+    position: absolute;
+    inset-inline-end: 0;
+    inset-block-start: max(0px, (clamp(2rem, 7cqi, 3.125rem) * 1.1 - var(--action-height)) / 2);
+  }
+}
+@container (width < 17.5rem) {
+  feedback-view h1, feedback-view .afb-board-new { margin-bottom: .75rem; }
+}
+
+/* One task at a time. Closing the native disclosure keeps the same form. */
+feedback-view .afb-board-new[open] ~ :is(.afb-toolbar, .afb-list, .afb-mine),
+feedback-view[data-empty] .afb-toolbar { display: none; }
+feedback-view .afb-panel { background: none; border: 0; border-radius: 0; padding: 0; }
+feedback-view .afb-board-new .afb-panel { margin: 0; }
+feedback-view .afb-form { gap: .875rem; }
+feedback-view .afb-kinds {
+  grid-template-columns: repeat(3, minmax(min-content, 1fr));
+  min-width: 0;
+  background: var(--panel);
+  box-shadow: none;
+}
+feedback-view .afb-kind span { padding-inline: .375rem; font-size: .9375rem; border-radius: calc(var(--radius) - 4px); }
+feedback-view .afb-kind input:checked + span {
+  font-weight: 650;
+  box-shadow: inset 0 0 0 1px var(--control);
+}
+feedback-view .afb-kind input[value]:checked + span .afb-icon { color: inherit; }
+feedback-view .afb-kind input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+feedback-view .afb-kind input:disabled { cursor: progress; }
+feedback-view .afb-kind input:disabled + span { color: var(--secondary); }
+feedback-view .afb-board-new textarea:read-only { background: var(--panel); cursor: progress; }
+feedback-view .afb-input { border-radius: var(--radius); }
+feedback-view .afb-input::placeholder { opacity: 1; }
+feedback-view .afb-textarea { padding-bottom: .75rem; }
+feedback-view .afb-counter {
+  position: static;
+  display: block;
+  text-align: end;
+  margin-top: .25rem;
+  font-size: .8125rem;
+}
+feedback-view .afb-check { min-height: var(--action-height); align-items: center; }
+feedback-view .afb-check input { margin: 0; }
+feedback-view .afb-board-new .afb-textarea-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: .5rem;
+  align-items: center;
+}
+feedback-view .afb-board-new .afb-textarea { grid-column: 1 / -1; }
+feedback-view .afb-board-new .afb-counter { margin: 0; }
+feedback-view .afb-textarea-wrap .afb-check { width: fit-content; }
+feedback-view .draft-notice { grid-column: 1 / -1; grid-row: 3; color: var(--danger); font-size: .875rem; }
+feedback-view .afb-hint { font-size: .875rem; }
+feedback-view .afb-actions .afb-button { width: fit-content; }
+feedback-view .afb-status[data-kind="error"], feedback-view .afb-alert { background: var(--danger-bg); }
+feedback-view .afb-status[data-kind="success"] { background: var(--success-bg); }
+feedback-view .afb-mine { padding-block: 1rem; border-bottom: 1px solid var(--line); margin-bottom: 1rem; }
+feedback-view .afb-count { box-shadow: none; }
+
+/* Categories are a quiet index. Sort and status stay together. */
+feedback-view .afb-toolbar { gap: .5rem 1rem; border-bottom: 1px solid var(--line); }
+feedback-view .afb-tabs { padding: 0; gap: .25rem; background: none; box-shadow: none; }
+feedback-view .afb-tabs button {
+  min-height: var(--action-height);
+  min-width: 44px;
+  padding-inline: .75rem;
+  border-radius: 0;
+  font-size: .9375rem;
+}
+feedback-view .afb-tabs button .afb-icon { display: none; }
+feedback-view .afb-tabs button[aria-pressed="true"] {
+  font-weight: 650;
+  background: none;
+  box-shadow: inset 0 -2px var(--ink);
+}
+feedback-view .afb-selects { gap: .25rem; }
+feedback-view .afb-select-wrap { min-width: 0; }
+feedback-view .afb-select {
+  color: var(--secondary);
+  border: 0;
+  background: transparent;
+  padding-inline: .5rem 1.625rem;
+  min-width: 0;
+  font-size: .875rem;
+}
+feedback-view .afb-select-wrap > .afb-icon { right: .375rem; }
+feedback-view .afb-select:hover, feedback-view .afb-tabs button:hover { background: var(--panel); color: var(--ink); }
+
+/* Every post starts on the same two axes. Only the thread needs a byline. */
+feedback-view :is(.afb-item, .afb-thread-post) {
+  grid-template-columns: 3rem minmax(0, 1fr);
+  gap: 1rem;
+  padding: 1.375rem 0;
+  background: none;
+  border: 0;
+  border-block-end: 1px solid var(--line);
+  border-radius: 0;
+}
+feedback-view .afb-item-link, feedback-view .afb-thread-post .afb-body {
+  font-size: 1.0625rem;
+  font-weight: 550;
+  letter-spacing: -.015em;
+}
+feedback-view .afb-item-link:hover { color: var(--link); text-decoration: underline; text-underline-offset: .2em; }
+feedback-view .afb-vote {
+  width: 100%;
+  min-height: 3.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: .9375rem;
+  overflow-wrap: anywhere;
+}
+feedback-view .afb-vote:hover .afb-icon { transform: none; }
+feedback-view .afb-vote[aria-pressed="true"] {
+  background: var(--inset);
+  color: var(--ink);
+  border: 2px solid var(--control);
+}
+feedback-view .afb-vote[aria-pressed="true"] .afb-icon { stroke-width: 3.5; }
+feedback-view .afb-meta { gap: .375rem .875rem; font-size: .84375rem; }
+feedback-view .afb-avatar, feedback-view .afb-item .afb-author { display: none; }
+feedback-view .afb-author { overflow-wrap: anywhere; }
+feedback-view .afb-chip {
+  color: var(--secondary);
+  background: none;
+  height: auto;
+  padding: 0;
+  font-size: inherit;
+  font-weight: 500;
+}
+feedback-view .afb-chip .afb-icon { width: 1rem; height: 1rem; }
+feedback-view .afb-chip:is(.afb-chip--planned, .afb-chip--pending) { color: var(--warning); }
+feedback-view .afb-chip:is(.afb-chip--in_progress, .afb-chip--done, .afb-chip--approved) { color: var(--success); }
+feedback-view .afb-chip--rejected { color: var(--danger); }
+feedback-view .afb-unseen { color: var(--link); font-weight: 700; }
+feedback-view .afb-chip:is(.afb-chip--planned, .afb-chip--in_progress, .afb-chip--done, .afb-chip--declined)::before {
+  content: "";
+  width: .625rem;
+  height: .625rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+feedback-view .afb-chip.afb-chip--planned::before { border-style: dashed; }
+feedback-view .afb-chip--in_progress::before { background: linear-gradient(to right, currentColor 50%, transparent 50%); }
+feedback-view .afb-chip--done::before { background: currentColor; }
+feedback-view .afb-item .afb-meta-item:last-child { margin-inline-start: auto; }
+
+/* Replies use the same reading column, with a single edge for team replies. */
+feedback-view .afb-reply { grid-template-columns: minmax(0, 1fr); }
+feedback-view .afb-bubble { background: none; padding: .5rem 0; border-radius: 0; box-shadow: none; }
+feedback-view .afb-reply--team .afb-bubble {
+  background: none;
+  box-shadow: none;
+  border-inline-start: 3px solid var(--success);
+  padding-inline-start: 1rem;
+}
+feedback-view .afb-reply--team .afb-chip { color: var(--success); font-weight: 650; overflow-wrap: anywhere; white-space: normal; }
+feedback-view .afb-empty { border: 0; padding: 2.5rem 0; }
+feedback-view .afb-empty .afb-icon-tile { display: none; }
+feedback-view .afb-replies .afb-empty { text-align: start; justify-items: start; padding: 0; }
+feedback-view .afb-skeleton { background: var(--panel); border: 0; margin-block: .375rem; }
+feedback-view :is(.afb-item, .afb-panel, .afb-status, .afb-alert, .afb-reply, .afb-skeleton) { animation: none; }
+feedback-view .afb :is(button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+feedback-view .afb-item:has(.afb-item-link:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: none; }
+feedback-view .afb .afb-item .afb-item-link:focus-visible { outline: none; }
+feedback-view .afb .afb-tabs button[aria-pressed="true"]:focus-visible { box-shadow: inset 0 -2px var(--ink); }
+
+@media (forced-colors: active) {
+  feedback-view .afb-tabs button[aria-pressed="true"] { text-decoration: underline; }
+  feedback-view .afb-kind input:checked + span { outline: 1px solid ButtonText; }
+  feedback-view .afb-button { border: 1px solid ButtonText; }
+}
+
+@container (max-width: 37rem) {
+  feedback-view .afb-tabs { width: 100%; gap: 0; }
+  feedback-view .afb-tabs button { flex: 1; justify-content: center; padding-inline: .25rem; }
+  feedback-view .afb-selects { display: flex; width: 100%; justify-content: space-between; }
+  feedback-view .afb-select-wrap, feedback-view .afb-select { width: auto; }
+  feedback-view :is(.afb-item, .afb-thread-post) { gap: .75rem; padding-block: 1.125rem; }
+  feedback-view .afb-meta { gap: .375rem .75rem; }
+  feedback-view .afb-item .afb-meta-item:last-child { margin: 0; }
+  feedback-view .afb-item .afb-meta-item:not(:last-child) { display: none; }
+}
+@container (max-width: 26rem) {
+  feedback-view .afb-kind .afb-icon { display: none; }
+  feedback-view .afb-kinds { grid-template-columns: auto 1fr 1fr; }
+  feedback-view .afb-kind span { padding-inline: .5rem; }
+  feedback-view .afb-select { font-size: 1rem; }
+}
+@container (width < 17.5rem) {
+  feedback-view .afb-kinds { grid-template-columns: 1fr; }
+}
