@@ -31,9 +31,10 @@ def local_site(map_site):
     return map_site
 
 
-def test_header_link(chrome, map_site):
+@pytest.mark.parametrize("width", [320, 375])
+def test_header_link(chrome, map_site, width):
     with static_server(map_site) as url:
-        page = chrome.new_page(viewport={"width": 320, "height": 640})
+        page = chrome.new_page(viewport={"width": width, "height": 640})
         try:
             page.goto(url)
             page.get_by_role("button", name="Field guide").click()
@@ -41,7 +42,59 @@ def test_header_link(chrome, map_site):
             link = page.get_by_role("link", name="Feedback")
             assert link.is_visible()
             assert link.get_attribute("href") == "/feedback/"
+            toggle = page.get_by_role("switch", name="Dark mode")
+            assert toggle.is_visible()
+            assert page.locator(".masthead").evaluate("""header => {
+                const centers = [...header.querySelectorAll('.brand, .header-actions > *')].map(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.top + r.height / 2;
+                });
+                return Math.max(...centers) - Math.min(...centers) <= 1;
+            }""")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        finally:
+            page.close()
+
+
+def test_theme_shared_by_map_board_and_privacy(chrome, local_site):
+    with static_server(local_site) as url:
+        page = chrome.new_page(color_scheme="light")
+        try:
+            page.route(LOCAL + "/**", lambda route: route.abort())
+            page.route(LOCAL + "/v1/sites/map76/feedback?*", lambda route: route.fulfill(json={"feedback": []}))
+            page.goto(url)
+            toggle = page.get_by_role("switch", name="Dark mode")
+            assert toggle.is_visible()
+            toggle.click()
+            page.get_by_role("link", name="Feedback").click()
+            page.wait_for_url(url + "/feedback/")
+            assert toggle.is_checked()
+            board = page.locator("feedback-view")
+            assert board.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(19, 23, 26)"
+            page.locator(".afb-board-new summary").click()
+            editor = page.locator("textarea:visible")
+            editor.fill("Keep this draft")
+            toggle.press("Enter")
+            assert board.evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(253, 246, 227)"
+            assert editor.input_value() == "Keep this draft"
+            page.locator(".afb-privacy-link:visible").click()
+            page.wait_for_url(url + "/feedback/privacy/")
+            assert not toggle.is_checked()
+            toggle.click()
+            page.get_by_role("link", name="Back to map").click()
+            page.wait_for_url(url + "/")
+            assert toggle.is_checked()
+        finally:
+            page.close()
+
+
+def test_privacy_follows_device_without_javascript(chrome, local_site):
+    with static_server(local_site) as url:
+        page = chrome.new_page(java_script_enabled=False, color_scheme="dark")
+        try:
+            page.goto(url + "/feedback/privacy/")
+            assert not page.get_by_role("switch").is_visible()
+            assert page.locator("body").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(19, 23, 26)"
         finally:
             page.close()
 

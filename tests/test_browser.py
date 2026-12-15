@@ -35,6 +35,79 @@ def installed(install_snapshot):
         yield url, install_snapshot
 
 
+def test_theme_follows_device_until_chosen_and_keeps_map_state(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page(color_scheme="light")
+    try:
+        page.goto(url)
+        switch = page.get_by_role("switch", name="Dark mode")
+        pw.expect(switch).to_be_visible(timeout=2000)
+        pw.expect(switch).not_to_be_checked()
+        page.emulate_media(color_scheme="dark")
+        pw.expect(switch).to_be_checked()
+        pw.expect(page.locator(".panel")).to_have_css("background-color", "rgb(19, 23, 26)")
+
+        page.get_by_role("searchbox").fill("caps stash")
+        page.locator(".result").filter(has_text="Appalachia").click()
+        page.get_by_label("Select a pin").select_option(str(0x7EC7))
+        popup = page.locator(".leaflet-popup-content-wrapper")
+        pw.expect(popup).to_be_visible()
+        zoom = page.locator("#zoom-level").inner_text()
+        switch.press("Space")
+        pw.expect(switch).not_to_be_checked()
+        pw.expect(popup).to_have_css("background-color", "rgb(253, 246, 227)")
+        pw.expect(page.get_by_label("Select a pin")).to_have_value(str(0x7EC7))
+        assert page.locator("#zoom-level").inner_text() == zoom
+        page.get_by_role("button", name="Back to results").click()
+        pw.expect(page.get_by_role("searchbox")).to_have_value("caps stash")
+        page.reload()
+        pw.expect(switch).not_to_be_checked()
+        pw.expect(page.locator(".panel")).to_have_css("background-color", "rgb(253, 246, 227)")
+    finally:
+        page.close()
+
+
+def test_theme_switch_works_while_map_script_is_loading(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page(color_scheme="dark")
+    try:
+        pending = []
+        page.route("**/static/app.js", pending.append)
+        page.goto(url, wait_until="commit")
+        page.wait_for_function("document.readyState === 'interactive'", timeout=3000)
+        switch = page.get_by_role("switch", name="Dark mode")
+        pw.expect(switch).to_be_checked(timeout=1500)
+        switch.click()
+        pw.expect(page.locator(".panel")).to_have_css("background-color", "rgb(253, 246, 227)")
+        pending.pop().continue_()
+        page.wait_for_load_state()
+        pw.expect(switch).not_to_be_checked()
+    finally:
+        page.close()
+
+
+def test_theme_still_switches_with_storage_blocked(chrome, installed):
+    url, install = installed
+    install()
+    page = chrome.new_page(color_scheme="light")
+    try:
+        page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+            get() { throw new DOMException('Storage blocked', 'SecurityError'); }
+        })""")
+        page.goto(url)
+        switch = page.get_by_role("switch", name="Dark mode")
+        pw.expect(switch).to_be_visible(timeout=2000)
+        switch.click()
+        pw.expect(page.locator(".panel")).to_have_css("background-color", "rgb(19, 23, 26)")
+        pw.expect(page.get_by_role("searchbox")).to_be_enabled()
+        switch.click()
+        pw.expect(switch).not_to_be_checked()
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("width,height", [(1280, 800), (390, 844)])
 def test_stash_lookup_entrance_and_return(chrome, installed, width, height):
     url, install = installed
@@ -445,6 +518,7 @@ def test_phone_stash_and_door_keep_their_view_across_panel_changes(chrome, insta
         outside = view(*door)
         page.get_by_role("button", name="Show panel").tap()
         contracted = view(*door)
+        pw.expect(page.locator(".leaflet-popup-close-button")).to_be_in_viewport(ratio=1, timeout=1500)
         page.get_by_role("button", name="Return indoors").tap()
         pw.expect(page.locator("#pin-detail")).to_contain_text("000133B1")
         pw.expect(page.get_by_role("button", name="Show entrance")).to_be_visible()

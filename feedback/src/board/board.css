@@ -22,7 +22,7 @@ feedback-view {
 
 feedback-view h1 {
   margin: 0 0 1.5rem;
-  font: 500 clamp(2rem, 7cqi, 3.125rem)/1.1 var(--title-font);
+  font: 500 clamp(2rem, 7cqi, 3.125rem)/1.1 var(--serif);
   letter-spacing: -.04em;
   min-height: var(--action-height);
   display: flex;

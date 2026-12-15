@@ -1,7 +1,7 @@
 ---
-import "../../map76/static/brand.css";
+import brand from "../../map76/static/brand.css?inline";
+import theme from "../../map76/static/theme.js?raw";
 import logo from "../../map76/static/logo.svg?raw";
-import { feedbackTheme } from "./board/theme";
 
 interface Props {
   title: string;
@@ -13,17 +13,19 @@ const mapUrl = import.meta.env.DEV ? "http://127.0.0.1:8000/" : "/";
 const icon = `data:image/svg+xml,${encodeURIComponent(logo)}`;
 ---
 <!doctype html>
-<html lang="en" class="feedback-theme map76">
+<html lang="en" class="map76">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#193c35" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" />
+    <script is:inline set:html={theme}></script>
     <meta name="referrer" content="no-referrer" />
     <!-- Only the board's fetch client may submit. Never fall back to a GET with the draft. -->
     <meta http-equiv="Content-Security-Policy" content="form-action 'none'" />
     <title>{title} · Map76</title>
     <link rel="icon" href={icon} />
-    {privacy && <style is:global set:html={feedbackTheme}></style>}
+    <style is:global set:html={brand}></style>
   </head>
   <body>
     <header class="masthead">
@@ -32,7 +34,10 @@ const icon = `data:image/svg+xml,${encodeURIComponent(logo)}`;
         <span class="wordmark">Map <b>76</b></span>
         <span class="brand-subtitle">Appalachian field atlas</span>
       </a>
-      <a class="header-action" href={mapUrl}>← Back to map</a>
+      <nav class="header-actions" aria-label="Map tools">
+        <a class="header-action" href={mapUrl}>← Back to map</a>
+        <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode"><span aria-hidden="true"></span></button>
+      </nav>
     </header>
     <main><slot /></main>
     <footer>
@@ -45,7 +50,6 @@ const icon = `data:image/svg+xml,${encodeURIComponent(logo)}`;
 
 <style is:global>
   * { box-sizing: border-box; }
-  .map76 feedback-view { --title-font: var(--serif); }
   body { margin: 0; background: var(--canvas); color: var(--ink); }
   main, footer { width: min(48rem, 100% - 2rem); margin-inline: auto; }
   main { padding-block: clamp(1.5rem, 5vw, 2.5rem) 1rem; }

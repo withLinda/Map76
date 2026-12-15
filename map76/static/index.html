@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#193c35">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color">
+  <script src="/static/theme.js"></script>
   <title>Map 76 · Appalachian field atlas</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23193c35'/%3E%3Cpath d='m5 24 8-15 3 6 3-8 8 17z' fill='none' stroke='%23f6d988' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="icon" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/static/brand.css">
   <link rel="stylesheet" href="/static/style.css">
@@ -20,8 +22,9 @@
       <span class="brand-subtitle">Appalachian field atlas</span>
     </div>
     <nav class="header-actions" aria-label="Map tools">
-      <button id="about-open" class="header-action">Field guide <span aria-hidden="true">ⓘ</span></button>
+      <button id="about-open" class="header-action">Field guide</button>
       <a class="header-action" href="/feedback/">Feedback</a>
+      <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode"><span aria-hidden="true"></span></button>
     </nav>
   </header>
   <main class="workspace">
@@ -91,7 +94,7 @@
     <section class="map-area" aria-label="Location map">
       <div class="map-heading">
         <div class="map-caption"><span id="map-kind" class="eyebrow">FIELD MAP</span><h2 id="map-title">Appalachia</h2></div>
-        <button id="overview" class="light-button" disabled>Overview</button>
+        <button id="overview" disabled>Overview</button>
       </div>
       <div class="map-shell">
         <div id="map" aria-label="Interactive map"></div>
@@ -102,7 +105,7 @@
         <button id="door-action" hidden>Show entrance</button>
       </div>
       <div id="context-error" role="status" hidden></div>
-      <div class="map-footer"><span class="map-key"><i aria-hidden="true"></i><span id="surface" role="status">Field map</span></span><span id="zoom-level"></span></div>
+      <div class="map-footer"><span id="surface" role="status">Field map</span><span id="zoom-level"></span></div>
     </section>
   </main>
   <dialog id="guide">

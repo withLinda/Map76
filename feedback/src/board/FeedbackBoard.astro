@@ -1,7 +1,6 @@
 ---
 import AstroBoard from "astro-feedback-board/components/FeedbackBoard.astro";
 import type { SharedProps } from "astro-feedback-board";
-import { feedbackTheme } from "./theme";
 import "./board.css";
 
 interface Props extends Omit<SharedProps, "lang"> {
@@ -12,8 +11,7 @@ interface Props extends Omit<SharedProps, "lang"> {
 const { app, strings, ...props } = Astro.props;
 ---
 
-<style is:global set:html={feedbackTheme}></style>
-<feedback-view class="feedback-theme">
+<feedback-view>
   <h1><span class="afb-sr">{app} </span>Feedback</h1>
   <slot />
   <noscript>Turn on JavaScript to read or post feedback.</noscript>

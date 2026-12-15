@@ -9,7 +9,10 @@ const imageBounds = window.L?.latLngBounds([[-256, 0], [0, 256]]);
 const backgroundOptions = {bounds: imageBounds, noWrap: true, minZoom: -4, minNativeZoom: 0};
 const spaces = new Map();
 const requests = new Map();
+// Keep the same map key across appearances, independent of the UI accents.
 const pinColors = ["#ffd056", "#72dafa", "#ff907f", "#adeda1", "#d9afff", "#fff9e9"];
+const pinOutline = "#332c21";
+const entranceColor = "#87f0cf";
 const plotted = new Map(); // Space ID → results on that map.
 const pinBatch = 500;
 const combinedPageSize = 3000;
@@ -106,11 +109,15 @@ function drawLandmarks() {
   if (!space?.world || !context) return;
   const occupied = [];
   const size = map.getSize();
+  const zoom = map.zoomControl.getContainer();
+  const zoomRight = zoom.offsetLeft + zoom.offsetWidth;
+  const zoomBottom = zoom.offsetTop + zoom.offsetHeight;
   for (const place of context.landmarks) {
     const at = position(place);
     const p = map.latLngToContainerPoint(at);
     const halfWidth = Math.min(place.name.length * 3.7 + 6, 170);
     if (p.x < halfWidth || p.x > size.x - halfWidth || p.y < 14 || p.y > size.y - 14) continue;
+    if (p.x - halfWidth < zoomRight + 6 && p.y - 14 < zoomBottom) continue;
     if (occupied.some(other => Math.abs(other.y - p.y) < 52 && Math.abs(other.x - p.x) < other.w + halfWidth + 38)) continue;
     occupied.push({x: p.x, y: p.y, w: halfWidth});
     L.marker(at, {
@@ -159,6 +166,7 @@ function showSpace(next) {
     byId("surface").removeAttribute("title");
     const layer = L.tileLayer(`${prefix}/tiles/${space.id}/{z}/{x}/{y}.jpg`, {
       ...backgroundOptions, maxZoom: 6, maxNativeZoom: 4,
+      className: space.world ? "world-tiles" : "interior-tiles",
       ...(pages && !space.world ? {tileSize: 1024, minNativeZoom: 2} : {})
     });
     background = layer;
@@ -382,6 +390,7 @@ function drawLegend(groups, shown) {
     const row = document.createElement("li");
     const dot = element("span", "", "pin-swatch");
     dot.style.backgroundColor = group.color;
+    dot.style.borderColor = pinOutline;
     const title = element("span", group.name);
     const notes = resultNotes(group);
     if (notes) title.append(element("span", notes, "result-extra"));
@@ -504,8 +513,8 @@ function drawPins(points, doors) {
   const order = dense ? [...points].sort((a, b) => a.id - b.id) : points;
   for (const point of order) {
     L.circleMarker(position(point), {
-      radius: doors ? 9 : dense ? 3 : 7, color: "#332c21", weight: dense ? 1.5 : 2.5,
-      fillColor: doors ? "#87f0cf" : point.group.color, fillOpacity: 1, bubblingMouseEvents: false
+      radius: doors ? 9 : dense ? 3 : 7, color: pinOutline, weight: dense ? 1.5 : 2.5,
+      fillColor: doors ? entranceColor : point.group.color, fillOpacity: 1, bubblingMouseEvents: false
     }).on("click", () => inspect(point, true, false)).addTo(pinLayer);
   }
 }
@@ -577,6 +586,7 @@ function inspect(point, popup, center) {
   }
   map.closePopup();
   if (popup || center) L.popup({
+    className: trip && !popup ? "entrance-preview" : "",
     maxWidth: 230, maxHeight: Math.max(80, map.getSize().y - 70), offset: [0, -6], autoPan: popup || !trip
   })
     .setLatLng(position(point)).setContent(info.cloneNode(true)).openOn(map);
